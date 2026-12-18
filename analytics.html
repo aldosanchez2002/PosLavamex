@@ -375,7 +375,8 @@
                             const data = d.data();
                             const amount = (data.amount || 0) + (data.amountUsd || 0) * (data.rate || 18.10);
                             return { id: d.id, ...data, amount, date: data.timestamp?.toDate() || new Date() };
-                        }).filter(e => e.status === 'APPROVED'));
+                        // Los pagos de nómina entregados en Caja (categoría NOMINA) ya están dentro del costo de mano de obra
+                        }).filter(e => e.status === 'APPROVED' && e.category !== 'NOMINA'));
                         setBizExpenses(beSnap.docs.map(d => ({ id: d.id, ...d.data(), date: d.data().timestamp?.toDate() || new Date() })));
                         setCashCounts(ccSnap.docs.map(d => ({ id: d.id, ...d.data(), date: d.data().timestamp?.toDate() || new Date() })));
                         setEmployees(empSnap.docs.map(d => ({ id: d.id, ...d.data() })));

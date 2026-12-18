@@ -564,8 +564,7 @@
             };
         };
 
-        const getDefaultPayPeriod = () => {
-            const now = new Date();
+        const getDefaultPayPeriod = (now = new Date()) => {
             const dayOfWeek = now.getDay(); // 0 = Sun, 1 = Mon, ..., 6 = Sat
             const diffToSaturday = dayOfWeek === 6 ? 0 : dayOfWeek + 1;
 
@@ -582,6 +581,23 @@
                 end: getLocalDateStr(end)
             };
         };
+
+        // Nómina: el sábado y el domingo se abre la semana que acaba de terminar (la que se paga el domingo)
+        const getNominaDefaultPeriod = () => { const d = new Date(); d.setDate(d.getDate() - 2); return getDefaultPayPeriod(d); };
+
+        // Nóminas mandadas a Caja (colección "nominas", un doc por periodo)
+        const NOMINA_CAJA_MS = 2 * 24 * 60 * 60 * 1000; // en Caja solo se ve lo mandado en los últimos 2 días
+        const nominaDocId = (start, end) => `${start}_${end}`;
+        const nominaKey = (name) => String(name).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '') || 'x';
+        const formatNominaPeriod = (start, end) => {
+            const m = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
+            const [, sm, sd] = start.split('-').map(Number); const [, em, ed] = end.split('-').map(Number);
+            return sm === em ? `${sd}–${ed} ${m[em - 1]}` : `${sd} ${m[sm - 1]}–${ed} ${m[em - 1]}`;
+        };
+        const nominaPayments = (n) => n?.payments || {};
+        const nominaIsPaid = (n, key) => !!nominaPayments(n)[key];
+        // Filas que se entregan en Caja: solo quien tiene algo que cobrar
+        const nominaCashRows = (n) => (n?.rows || []).filter(r => r.net > 0);
 
         // Counts non-Tuesday days in [startStr, endStr] inclusive.
         // Uses noon to avoid DST boundary issues (DST shifts happen at 2am).
@@ -1845,6 +1861,50 @@ Firma: __________________
                 alert("Gasto registrado, pendiente de aprobación.");
             });
 
+            // Admin: aprueba y manda la nómina del periodo a Caja. Si ya se había mandado, conserva
+            // lo ya entregado y solo actualiza lo que falta por entregar.
+            const sendNomina = (start, end, rows, payroll, existing) => handleDbAction(async () => {
+                const paid = nominaPayments(existing);
+                const keep = (existing?.rows || []).filter(r => paid[r.key]);
+                const keepKeys = new Set(keep.map(r => r.key));
+                const mergedRows = [...keep, ...rows.filter(r => !keepKeys.has(r.key))];
+                const keepNames = new Set(keep.map(r => r.name));
+                const mergedPayroll = [...(existing?.payroll || []).filter(e => keepNames.has(e.name)), ...payroll.filter(e => !keepNames.has(e.name))];
+                // JSON ida y vuelta: Firestore no acepta campos undefined
+                const data = JSON.parse(JSON.stringify({
+                    start, end, status: 'SENT', sentBy: role, rows: mergedRows, payroll: mergedPayroll,
+                    totalNet: Math.round(mergedRows.reduce((a, r) => a + Math.max(0, r.net), 0) * 100) / 100,
+                }));
+                // merge: conserva "payments" (lo ya entregado)
+                await setDoc(doc(db, "nominas", nominaDocId(start, end)), { ...data, sentAt: serverTimestamp() }, { merge: true });
+                return true;
+            });
+
+            // Admin: retira la nómina de Caja (solo mientras no se haya entregado ningún sobre)
+            const withdrawNomina = (n) => handleDbAction(async () => {
+                if (Object.values(nominaPayments(n)).some(Boolean)) { alert('Ya se entregó al menos un sobre: no se puede retirar.'); return; }
+                await updateDoc(doc(db, "nominas", nominaDocId(n.start, n.end)), { status: 'WITHDRAWN' });
+            });
+
+            // Caja: marca (o deshace) la entrega de un sobre. Cada entrega es un gasto aprobado de
+            // categoría NOMINA, así sale del efectivo esperado del corte de ese día.
+            const setNominaPayment = (n, row, delivered) => handleDbAction(async () => {
+                const id = nominaDocId(n.start, n.end);
+                const expenseRef = doc(db, "expenses", `nomina_${id}_${row.key}`);
+                const batch = writeBatch(db);
+                if (delivered) {
+                    batch.set(expenseRef, {
+                        description: `Nómina ${formatNominaPeriod(n.start, n.end)} - ${row.name}`, amount: Math.round(row.net * 100) / 100, amountUsd: 0, rate: exRate,
+                        status: 'APPROVED', createdBy: role, gastoAjeno: false, category: 'NOMINA', nominaId: id, employee: row.name, timestamp: serverTimestamp()
+                    });
+                    batch.update(doc(db, "nominas", id), { [`payments.${row.key}`]: { amount: row.net, by: role, paidAt: serverTimestamp(), expenseId: expenseRef.id } });
+                } else {
+                    batch.update(expenseRef, { status: 'CANCELLED' });
+                    batch.update(doc(db, "nominas", id), { [`payments.${row.key}`]: null });
+                }
+                await batch.commit();
+            });
+
             const addAvance = (employee, amount) => handleDbAction(async () => {
                 const batch = writeBatch(db);
                 const deductionRef = doc(collection(db, "deductions"));
@@ -2090,11 +2150,48 @@ Firma: __________________
                 saveTicket, updateSnacks, updateQuickItem, saveBatchAttendance, addEmployee, archiveEmployee, deleteTicket, addDeduction,
                 addExpense, addAvance, addBusinessExpense, updateExpense, resolveExpense, processPayment, processCardPayment, processMultiPayment, addCashCount, addCashDrop, addCashIn,
                 updateEmployee, addAdminSnack, approveAdminSnack, deleteAdminSnack, addCortesia, approveCortesia, rejectCortesia,
-                getOpeningCash,
+                getOpeningCash, sendNomina, withdrawNomina, setNominaPayment,
                 db, isSubmitting
             };
 
             return <AppContext.Provider value={value}>{children}</AppContext.Provider>;
+        };
+
+        // Botón que hay que mantener presionado (~1.5 s) para evitar envíos por accidente.
+        // Si se suelta antes de que se llene, no pasa nada.
+        const HoldButton = ({ onComplete, children, duration = 1500, disabled = false, className = '' }) => {
+            const [progress, setProgress] = useState(0);
+            const startRef = useRef(null);
+            const rafRef = useRef(null);
+            const doneRef = useRef(onComplete);
+            doneRef.current = onComplete;
+            const stop = () => { cancelAnimationFrame(rafRef.current); startRef.current = null; setProgress(0); };
+            const tick = (now) => {
+                if (startRef.current == null) return;
+                const x = Math.min(1, (now - startRef.current) / duration);
+                setProgress(x);
+                if (x >= 1) { startRef.current = null; setProgress(0); doneRef.current(); }
+                else rafRef.current = requestAnimationFrame(tick);
+            };
+            const start = (e) => {
+                if (disabled || startRef.current != null) return;
+                e.preventDefault();
+                startRef.current = performance.now();
+                rafRef.current = requestAnimationFrame(tick);
+            };
+            useEffect(() => () => cancelAnimationFrame(rafRef.current), []);
+            return (
+                <button type="button" disabled={disabled}
+                    onPointerDown={start} onPointerUp={stop} onPointerLeave={stop} onPointerCancel={stop}
+                    onKeyDown={e => { if ((e.key === ' ' || e.key === 'Enter') && !e.repeat) start(e); }}
+                    onKeyUp={e => { if (e.key === ' ' || e.key === 'Enter') stop(); }}
+                    onContextMenu={e => e.preventDefault()}
+                    style={{ touchAction: 'none', WebkitUserSelect: 'none', userSelect: 'none' }}
+                    className={`relative overflow-hidden rounded-xl border-2 border-green-700 bg-green-100 font-black text-green-900 px-4 py-3 disabled:opacity-50 ${className}`}>
+                    <span className="absolute inset-y-0 left-0 bg-green-400" style={{ width: `${progress * 100}%` }} />
+                    <span className="relative">{children}</span>
+                </button>
+            );
         };
 
         const Button = ({ onClick, children, variant = 'primary', className = '', ...props }) => {
@@ -2802,12 +2899,39 @@ Firma: __________________
         };
 
         const CashierView = () => {
-            const { tickets, history, activeId, setActiveId, payment, setPayment, processPayment, processCardPayment, processMultiPayment, deleteTicket, startEdit, openConnectPicker, updateSnacks, updateQuickItem, addDeduction, addExpense, addAvance, employees, exRate, saveBatchAttendance, isSubmitting, role, snackPrice, expenses, addCashCount, addCashDrop, cashDrops, cashIns, getOpeningCash, extrasList, addAdminSnack, cashCounts, addCortesia } = useContext(AppContext);
+            const { db, setNominaPayment, tickets, history, activeId, setActiveId, payment, setPayment, processPayment, processCardPayment, processMultiPayment, deleteTicket, startEdit, openConnectPicker, updateSnacks, updateQuickItem, addDeduction, addExpense, addAvance, employees, exRate, saveBatchAttendance, isSubmitting, role, snackPrice, expenses, addCashCount, addCashDrop, cashDrops, cashIns, getOpeningCash, extrasList, addAdminSnack, cashCounts, addCortesia } = useContext(AppContext);
             const t = tickets.find(x => x.id === activeId);
             const [showSnack, setShowSnack] = useState(false);
             const [showAdminSnack, setShowAdminSnack] = useState(false);
             const [showVarios, setShowVarios] = useState(false);
             const [showAttendance, setShowAttendance] = useState(false);
+
+            // Nómina mandada por el admin en los últimos 2 días (solo se ve si falta algo por entregar)
+            const [cajaNominas, setCajaNominas] = useState([]);
+            const [showNomina, setShowNomina] = useState(false);
+            const [nominaBusy, setNominaBusy] = useState(null);
+            const [, setNominaClock] = useState(0);
+            useEffect(() => {
+                const since = new Date(Date.now() - NOMINA_CAJA_MS);
+                const unsub = onSnapshot(query(collection(db, "nominas"), where("sentAt", ">=", since)), (snap) => {
+                    setCajaNominas(snap.docs.map(d => d.data({ serverTimestamps: 'estimate' })));
+                });
+                const timer = setInterval(() => setNominaClock(c => c + 1), 10 * 60 * 1000); // la ventana de 2 días avanza sola
+                return () => { unsub(); clearInterval(timer); };
+            }, []);
+            const recentNominas = cajaNominas
+                .filter(n => n.status === 'SENT' && n.sentAt?.toDate && Date.now() - n.sentAt.toDate().getTime() <= NOMINA_CAJA_MS)
+                .sort((a, b) => b.start.localeCompare(a.start));
+            const pendingNominas = recentNominas.filter(n => nominaCashRows(n).some(r => !nominaIsPaid(n, r.key)));
+            const pendingEnvelopes = pendingNominas.reduce((a, n) => a + nominaCashRows(n).filter(r => !nominaIsPaid(n, r.key)).length, 0);
+            const toggleNominaRow = async (n, r) => {
+                const paid = nominaIsPaid(n, r.key);
+                if (paid && !confirm(`¿Deshacer la entrega a ${r.name}?`)) return;
+                setNominaBusy(r.key);
+                await setNominaPayment(n, r, !paid);
+                setNominaBusy(null);
+            };
+            const printCajaNomina = (n) => PdfService.generateNomina(Object.fromEntries((n.payroll || []).map(e => [e.name, e.data])), n.start, n.end);
             const [showExpense, setShowExpense] = useState(false);
             const [showCorte, setShowCorte] = useState(false);
             const [showActions, setShowActions] = useState(false);
@@ -3103,6 +3227,12 @@ Firma: __________________
                             ¡CAJA BLOQUEADA! REALIZA EL CORTE / ARQUEO INICIAL DEL DÍA PARA PODER COBRAR.
                         </div>
                     )}
+                    {pendingNominas.length > 0 && (
+                        <div className="bg-green-600 text-white px-3 py-2.5 font-bold text-center text-sm md:text-base shadow-md flex flex-wrap items-center justify-center gap-x-4 gap-y-2 shrink-0">
+                            <span>💵 NÓMINA POR PAGAR · {pendingNominas.map(n => formatNominaPeriod(n.start, n.end)).join(', ').toUpperCase()} · {pendingEnvelopes} {pendingEnvelopes === 1 ? 'EMPLEADO' : 'EMPLEADOS'}</span>
+                            <button onClick={() => setShowNomina(true)} className="bg-white text-green-700 px-4 py-1 rounded-lg text-sm font-black hover:bg-green-50">Abrir</button>
+                        </div>
+                    )}
                     <div className="flex flex-col md:flex-row h-full gap-4 p-4 overflow-hidden">
                         <div className="w-full md:w-1/3 bg-white rounded-xl shadow border overflow-hidden flex flex-col h-1/3 md:h-full shrink-0">
                             <div className="px-3 py-2.5 bg-gray-50 border-b flex justify-between items-center shrink-0">
@@ -3172,7 +3302,7 @@ Firma: __________________
                             {showActions && <div className="border-t bg-gray-50 shrink-0 p-2 space-y-2">
                                 <div>
                                     <p className="text-xs font-bold text-gray-400 uppercase tracking-wider px-1 mb-1.5">Empleados</p>
-                                    <div className="grid grid-cols-3 gap-1.5">
+                                    <div className={`grid ${pendingNominas.length > 0 ? 'grid-cols-4' : 'grid-cols-3'} gap-1.5`}>
                                         <button onClick={() => setShowAvance(true)} className="flex flex-col items-center gap-1 py-2 px-1 rounded-lg bg-green-50 hover:bg-green-100 active:bg-green-200 border border-green-200 text-green-700 transition-colors">
                                             <Banknote className="w-5 h-5" />
                                             <span className="text-xs font-bold leading-none">Avance</span>
@@ -3185,6 +3315,13 @@ Firma: __________________
                                             <UserCheck className="w-5 h-5" />
                                             <span className="text-xs font-bold leading-none">Asistencia</span>
                                         </button>
+                                        {pendingNominas.length > 0 && (
+                                            <button onClick={() => setShowNomina(true)} className="relative flex flex-col items-center gap-1 py-2 px-1 rounded-lg bg-green-600 hover:bg-green-700 text-white border border-green-700 transition-colors">
+                                                <FileText className="w-5 h-5" />
+                                                <span className="text-xs font-bold leading-none">Nómina</span>
+                                                <span className="absolute -top-2 -right-1.5 bg-red-600 text-white text-[11px] font-bold rounded-full px-1.5 py-0.5 border-2 border-white leading-none">{pendingEnvelopes}</span>
+                                            </button>
+                                        )}
                                     </div>
                                 </div>
                                 <div>
@@ -3495,6 +3632,45 @@ Firma: __________________
                                     )}
                                 </div>
                             </Modal>
+                        )}
+
+                        {showNomina && (
+                            <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-50 p-4" onClick={() => setShowNomina(false)}>
+                                <div className="bg-white rounded-2xl shadow-2xl w-full max-w-lg max-h-[90vh] flex flex-col" onClick={e => e.stopPropagation()}>
+                                    {recentNominas.length === 0 && (
+                                        <div className="p-6 text-center text-gray-500">
+                                            No hay nómina por pagar.
+                                            <div className="mt-4"><Button onClick={() => setShowNomina(false)} variant="secondary" className="w-full">Cerrar</Button></div>
+                                        </div>
+                                    )}
+                                    {recentNominas.map((n, ni) => (
+                                        <div key={n.start + n.end} className={`flex flex-col min-h-0 ${ni > 0 ? 'border-t' : ''}`}>
+                                            <div className="p-4 border-b flex items-center justify-between gap-3 shrink-0">
+                                                <div className="text-lg font-black text-gray-800">Nómina · {formatNominaPeriod(n.start, n.end)}</div>
+                                                <div className="flex items-center gap-2">
+                                                    <button onClick={() => printCajaNomina(n)} className="px-4 py-2.5 rounded-lg bg-gray-900 text-white font-bold text-sm flex items-center gap-2 hover:bg-gray-800"><Printer className="w-4 h-4" /> Imprimir</button>
+                                                    {ni === 0 && <button onClick={() => setShowNomina(false)} className="w-10 h-10 rounded-lg bg-gray-100 text-gray-500 hover:bg-gray-200 flex items-center justify-center" title="Cerrar"><X className="w-5 h-5" /></button>}
+                                                </div>
+                                            </div>
+                                            <div className="p-3 space-y-1.5 overflow-y-auto">
+                                                {nominaCashRows(n).map(r => {
+                                                    const paid = nominaIsPaid(n, r.key);
+                                                    return (
+                                                        <div key={r.key} className={`flex items-center gap-3 px-3 py-2.5 rounded-lg ${paid ? 'bg-green-50' : 'bg-gray-50'}`}>
+                                                            <div className="flex-1 min-w-0 font-bold text-gray-800 truncate">{r.name}</div>
+                                                            <div className={`text-right font-black text-lg shrink-0 ${paid ? 'text-green-700' : 'text-gray-800'}`}>{formatCurrency(r.net)}</div>
+                                                            <button disabled={nominaBusy === r.key} onClick={() => toggleNominaRow(n, r)}
+                                                                className={`w-32 shrink-0 py-2 rounded-lg font-bold text-sm disabled:opacity-50 ${paid ? 'bg-green-600 text-white hover:bg-green-700' : 'border-2 border-green-600 text-green-700 bg-white hover:bg-green-50'}`}>
+                                                                {nominaBusy === r.key ? <Loader2 className="w-4 h-4 animate-spin inline" /> : paid ? '✓ Entregado' : 'Entregar'}
+                                                            </button>
+                                                        </div>
+                                                    );
+                                                })}
+                                            </div>
+                                        </div>
+                                    ))}
+                                </div>
+                            </div>
                         )}
 
                         {showAttendance && (
@@ -4277,9 +4453,9 @@ Firma: __________________
         };
 
         const AdminNomina = () => {
-            const { employees, history, deductions, commissions, extrasList, db, tickets } = useContext(AppContext);
-            const [startDate, setStartDate] = useState(() => getDefaultPayPeriod().start);
-            const [endDate, setEndDate] = useState(() => getDefaultPayPeriod().end);
+            const { employees, history, deductions, commissions, extrasList, db, tickets, sendNomina, withdrawNomina } = useContext(AppContext);
+            const [startDate, setStartDate] = useState(() => getNominaDefaultPeriod().start);
+            const [endDate, setEndDate] = useState(() => getNominaDefaultPeriod().end);
             const [attendanceData, setAttendanceData] = useState([]);
             const [localHistory, setLocalHistory] = useState(null);
             const [localDeductions, setLocalDeductions] = useState(null);
@@ -4288,6 +4464,17 @@ Firma: __________________
 
             const [previewData, setPreviewData] = useState(null);
             const [previewName, setPreviewName] = useState(null);
+
+            // Lo que ya se mandó a Caja para este periodo (si algo)
+            const [sentNomina, setSentNomina] = useState(null);
+            const [sending, setSending] = useState(false);
+            useEffect(() => {
+                setSentNomina(null);
+                const unsub = onSnapshot(doc(db, "nominas", nominaDocId(startDate, endDate)), (snap) => {
+                    setSentNomina(snap.exists() ? snap.data({ serverTimestamps: 'estimate' }) : null);
+                });
+                return () => unsub();
+            }, [startDate, endDate]);
 
             const start = new Date(startDate + 'T00:00:00');
             const end = new Date(endDate + 'T23:59:59.999');
@@ -4453,6 +4640,46 @@ Firma: __________________
                 doc.save(`Detalle_Nomina_${previewName}_${startDate}_${endDate}.pdf`);
             };
 
+            // Foto de la nómina para mandar a Caja: neto por persona + los datos del PDF
+            const nominaRows = [];
+            const nominaPayroll = [];
+            const usedKeys = new Set();
+            Object.keys(payroll).forEach(name => {
+                const p = payroll[name];
+                if (p.count === 0 && p.deductionTotal === 0 && p.total === 0) return;
+                let key = nominaKey(name);
+                while (usedKeys.has(key)) key += '_';
+                usedKeys.add(key);
+                nominaRows.push({
+                    key, name, role: p.role || 'WASHER', net: p.netPay, deductions: p.deductionTotal, tickets: p.count, days: p.daysWorked || 0,
+                    gross: p.role === 'SUPERVISOR' ? (p.proportionalTotal ?? p.total) : p.total,
+                });
+                nominaPayroll.push({ name, data: p });
+            });
+            const isSent = sentNomina?.status === 'SENT';
+            const sentRows = nominaCashRows(sentNomina);
+            const sentPaid = sentRows.filter(r => nominaIsPaid(sentNomina, r.key));
+            const sentPending = sentRows.filter(r => !nominaIsPaid(sentNomina, r.key));
+            const sentAt = sentNomina?.sentAt?.toDate ? sentNomina.sentAt.toDate() : null;
+            const sentStale = isSent && sentAt && Date.now() - sentAt.getTime() > NOMINA_CAJA_MS && sentPending.length > 0;
+            const curByKey = Object.fromEntries(nominaRows.map(r => [r.key, r]));
+            const sentByKey = Object.fromEntries((sentNomina?.rows || []).map(r => [r.key, r]));
+            const round2 = (x) => Math.round((x || 0) * 100);
+            // ¿Cambió algo de lo que falta por entregar desde que se mandó?
+            const unpaidChanged = isSent && (
+                nominaRows.some(r => !nominaIsPaid(sentNomina, r.key) && (!sentByKey[r.key] ? r.net > 0 : round2(sentByKey[r.key].net) !== round2(r.net))) ||
+                (sentNomina?.rows || []).some(r => !nominaIsPaid(sentNomina, r.key) && r.net > 0 && !curByKey[r.key]));
+            // Ya entregados cuyo monto cambió después (se paga la diferencia la próxima semana)
+            const paidChanged = isSent ? sentPaid.filter(r => round2(curByKey[r.key]?.net) !== round2(r.net)) : [];
+            const cashTotal = nominaRows.filter(r => r.net > 0).reduce((a, r) => a + r.net, 0);
+            const period = formatNominaPeriod(startDate, endDate);
+            const doSend = async () => {
+                if (sending) return;
+                setSending(true);
+                await sendNomina(startDate, endDate, nominaRows, nominaPayroll, sentNomina);
+                setSending(false);
+            };
+
             if (isFetchingNomina) return (
                 <div className="flex items-center justify-center p-16 text-gray-400 gap-3">
                     <Loader2 className="animate-spin w-6 h-6" />
@@ -4471,6 +4698,43 @@ Firma: __________________
                             <DateRangeSelector label="Rango de Fechas" start={startDate} end={endDate} onRangeChange={(s, e) => { setStartDate(s); setEndDate(e); }} />
                             <Button onClick={printNomina} variant="success"><Printer className="w-4 h-4" /> PDF</Button>
                         </div>
+                    </div>
+
+                    {/* Mandar a Caja */}
+                    <div className="mb-6 space-y-3">
+                        {!isSent ? (
+                            <div className="bg-yellow-50 border border-yellow-300 rounded-xl p-4 flex flex-col md:flex-row md:items-center gap-3 justify-between">
+                                <div className="font-bold text-yellow-800">🟡 Semana {period} · sin mandar a Caja · {nominaRows.filter(r => r.net > 0).length} empleados · {formatCurrency(cashTotal)} neto</div>
+                                <HoldButton onComplete={doSend} disabled={sending || nominaRows.length === 0} className="md:w-[420px]">
+                                    {sending ? 'Mandando...' : 'Mantén presionado para aprobar y mandar a Caja'}
+                                </HoldButton>
+                            </div>
+                        ) : (
+                            <div className="bg-green-50 border-2 border-green-600 rounded-xl p-4 space-y-3">
+                                <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+                                    <div>
+                                        <div className="font-black text-green-700">{sentPending.length === 0 ? '✓ Pagada' : '✓ Enviada a Caja'} · semana {period}</div>
+                                        <div className="text-sm text-gray-600">{sentAt ? sentAt.toLocaleString('es-MX', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : ''} · {sentPaid.length} de {sentRows.length} entregados · {formatCurrency(sentPaid.reduce((a, r) => a + r.net, 0))} de {formatCurrency(sentRows.reduce((a, r) => a + r.net, 0))}</div>
+                                    </div>
+                                    {sentPaid.length === 0 && <button onClick={() => withdrawNomina(sentNomina)} className="px-4 py-2 rounded-lg border border-gray-300 bg-white text-sm font-bold text-gray-600 hover:bg-gray-50 self-start md:self-auto">Retirar de Caja</button>}
+                                </div>
+                                {sentStale && (
+                                    <div className="bg-amber-50 border border-amber-300 rounded-lg p-3 text-sm text-amber-800">
+                                        <b>Sin entregar</b> (ya no aparecen en Caja): {sentPending.map(r => `${r.name} ${formatCurrency(r.net)}`).join(' · ')}
+                                    </div>
+                                )}
+                                {paidChanged.length > 0 && (
+                                    <div className="bg-amber-50 border border-amber-300 rounded-lg p-3 text-sm text-amber-800">
+                                        <b>Cambió después de pagarse:</b> {paidChanged.map(r => `${r.name}: se entregó ${formatCurrency(r.net)}, ahora ${formatCurrency(curByKey[r.key]?.net || 0)}`).join(' · ')}
+                                    </div>
+                                )}
+                                {(unpaidChanged || sentStale) && (
+                                    <HoldButton onComplete={doSend} disabled={sending} className="w-full">
+                                        {sending ? 'Mandando...' : unpaidChanged ? 'La nómina cambió · mantén presionado para actualizar y mandar a Caja' : 'Mantén presionado para mandar de nuevo a Caja'}
+                                    </HoldButton>
+                                )}
+                            </div>
+                        )}
                     </div>
                     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
                         {Object.keys(payroll).map(name => {
