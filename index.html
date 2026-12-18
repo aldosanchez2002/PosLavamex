@@ -1437,43 +1437,38 @@ Firma: __________________
                 doc.save(`Asistencia_${monthLabel}.pdf`);
             },
 
-            generateAttendanceYearly: (yearLabel, employees, attendanceData) => {
+            // rows: salida de buildAguinaldoRows (misma información que el Excel del contador)
+            generateAttendanceYearly: (yearLabel, rows) => {
                 const doc = new jsPDF({ orientation: 'landscape' });
-
-                doc.setFontSize(18);
-                doc.text(`REPORTE DE ASISTENCIA ANUAL: ${yearLabel}`, 14, 20);
-
                 const monthNames = ['Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun', 'Jul', 'Ago', 'Sep', 'Oct', 'Nov', 'Dic'];
-                const months = Array.from({ length: 12 }, (_, i) => String(i + 1).padStart(2, '0'));
 
-                const head = [['Empleado', ...monthNames, 'Total']];
-                const body = employees.map(emp => {
-                    const row = [emp.name];
-                    let yearTotal = 0;
-                    months.forEach(m => {
-                        const monthPrefix = `${yearLabel}-${m}`;
-                        let monthTotal = 0;
-                        Object.entries(attendanceData).forEach(([dateKey, records]) => {
-                            if (dateKey.startsWith(monthPrefix) && records[emp.name]) monthTotal++;
-                        });
-                        yearTotal += monthTotal;
-                        row.push(monthTotal > 0 ? String(monthTotal) : '');
-                    });
-                    row.push(String(yearTotal));
-                    return row;
-                });
+                doc.setFontSize(16);
+                doc.text(`REPORTE DE ASISTENCIA ANUAL: ${yearLabel}`, 14, 16);
+                doc.setFontSize(8);
+                doc.setTextColor(100);
+                doc.text(`Días marcados como presente en Asistencia. Generado el ${getLocalDateStr()}. Incluye empleados que ya no trabajan.`, 14, 22);
+                doc.setTextColor(0);
+
+                const head = [['Empleado', 'Rol', 'Estado', ...monthNames, 'Total', 'Primer día', 'Último día', 'Nota']];
+                const body = rows.map(r => [r.name, r.role, r.status, ...r.months.map(n => n ? String(n) : ''), String(r.total), r.first || '-', r.last || '-', r.note ? 'No está en Empleados' : '']);
 
                 autoTable(doc, {
-                    startY: 30,
+                    startY: 26,
                     head: head,
                     body: body,
                     theme: 'grid',
-                    styles: { fontSize: 9, cellPadding: 2, halign: 'center' },
+                    margin: { left: 10, right: 10 },
+                    styles: { fontSize: 7, cellPadding: 1.2, halign: 'center', overflow: 'linebreak' },
                     columnStyles: {
-                        0: { halign: 'left', fontStyle: 'bold', cellWidth: 45 },
-                        13: { fontStyle: 'bold', fillColor: [220, 234, 255] }
+                        0: { halign: 'left', fontStyle: 'bold', cellWidth: 50 },
+                        1: { cellWidth: 16 }, 2: { cellWidth: 19 },
+                        15: { fontStyle: 'bold', fillColor: [220, 234, 255], cellWidth: 11 },
+                        16: { cellWidth: 17 }, 17: { cellWidth: 17 }, 18: { cellWidth: 22, textColor: [180, 83, 9] }
                     },
-                    headStyles: { fillColor: [44, 62, 80] }
+                    headStyles: { fillColor: [44, 62, 80] },
+                    didParseCell: (data) => {
+                        if (data.section === 'body' && rows[data.row.index]?.status === 'Ya no trabaja') data.cell.styles.textColor = data.column.index === 18 ? [180, 83, 9] : [120, 120, 120];
+                    }
                 });
 
                 doc.save(`Asistencia_Anual_${yearLabel}.pdf`);
@@ -4700,15 +4695,8 @@ Firma: __________________
                 where("month", "<=", `${reportYear}-12`)
             ));
 
+            // Reporte anual: PDF para el admin, tabla en pantalla y Excel para el contador, todo de los mismos datos
             const generateYearlyReport = async () => {
-                const allEmployees = await fetchAllEmployees();
-                const snapshot = await fetchYearAttendance();
-                const attendanceData = {};
-                snapshot.forEach(doc => { attendanceData[doc.id] = doc.data().records; });
-                PdfService.generateAttendanceYearly(reportYear, allEmployees, attendanceData);
-            };
-
-            const generateAguinaldo = async () => {
                 setLoadingAguinaldo(true);
                 try {
                     const [allEmployees, snapshot] = await Promise.all([fetchAllEmployees(), fetchYearAttendance()]);
@@ -4717,7 +4705,7 @@ Firma: __________________
                     const docs = snapshot.docs.map(d => ({ date: d.data().date || d.id, records: d.data().records }));
                     const rows = buildAguinaldoRows(allEmployees, docs);
                     setAguinaldo({ year: reportYear, rows });
-                    downloadAguinaldoCsv(reportYear, rows);
+                    PdfService.generateAttendanceYearly(reportYear, rows);
                 } catch (e) {
                     console.error('Error cargando asistencia para aguinaldos:', e);
                     alert('No se pudo cargar la asistencia. Revisa la conexión e intenta de nuevo.');
@@ -4734,18 +4722,21 @@ Firma: __________________
                     <Button onClick={generateAttendanceReport} className="w-full mb-6">Descargar PDF Mensual</Button>
                     <div className="border-t border-gray-200 pt-4">
                         <div className="mb-4"><label className="block text-sm font-bold text-gray-600 mb-2">Año</label><input type="number" value={reportYear} onChange={e => setReportYear(e.target.value)} min="2020" max="2099" className="border p-3 rounded-lg w-full text-lg" /></div>
-                        <Button onClick={generateYearlyReport} className="w-full mb-3">Descargar PDF Anual</Button>
-                        <Button onClick={generateAguinaldo} variant="success" className="w-full" disabled={loadingAguinaldo}>
-                            {loadingAguinaldo ? <><Loader2 size={18} className="animate-spin mr-2" /> Cargando...</> : <><Gift size={18} className="mr-2" /> Descargar asistencia para aguinaldos</>}
+                        <Button onClick={generateYearlyReport} className="w-full" disabled={loadingAguinaldo}>
+                            {loadingAguinaldo ? <><Loader2 size={18} className="animate-spin mr-2" /> Cargando...</> : 'Descargar reporte anual'}
                         </Button>
+                        <p className="text-xs text-gray-500 mt-2 text-center">PDF con días por mes, estado y primer/último día. También se muestra abajo con el Excel para el contador (aguinaldos).</p>
                     </div>
                 </div>
 
                 {aguinaldo && (
                     <div className="bg-white rounded-xl shadow-sm border border-gray-200 overflow-hidden">
                         <div className="p-4 bg-gray-50 border-b flex flex-wrap justify-between items-center gap-2">
-                            <div className="font-bold text-gray-700 flex items-center gap-2"><Gift className="w-4 h-4 text-green-600" /> Asistencia para aguinaldos {aguinaldo.year} · {aguinaldo.rows.length} empleados</div>
-                            <button onClick={() => downloadAguinaldoCsv(aguinaldo.year, aguinaldo.rows)} className="text-sm font-bold text-blue-600 hover:text-blue-800">Descargar de nuevo (Excel / CSV)</button>
+                            <div className="font-bold text-gray-700 flex items-center gap-2"><Calendar className="w-4 h-4 text-blue-600" /> Asistencia anual {aguinaldo.year} · {aguinaldo.rows.length} empleados</div>
+                            <div className="flex flex-wrap gap-2">
+                                <button onClick={() => PdfService.generateAttendanceYearly(aguinaldo.year, aguinaldo.rows)} className="px-3 py-1.5 rounded-lg border border-gray-300 bg-white text-sm font-bold text-gray-700 hover:bg-gray-50 flex items-center gap-1"><Printer size={14} /> PDF</button>
+                                <button onClick={() => downloadAguinaldoCsv(aguinaldo.year, aguinaldo.rows)} className="px-3 py-1.5 rounded-lg bg-green-600 text-sm font-bold text-white hover:bg-green-700 flex items-center gap-1"><Gift size={14} /> Excel para el contador (aguinaldos)</button>
+                            </div>
                         </div>
                         <div className="overflow-auto max-h-[70vh]">
                             <table className="w-full text-sm text-left whitespace-nowrap">
