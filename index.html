@@ -3636,7 +3636,7 @@ Firma: __________________
 
                         {showNomina && (
                             <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-50 p-4" onClick={() => setShowNomina(false)}>
-                                <div className="bg-white rounded-2xl shadow-2xl w-full max-w-lg max-h-[90vh] flex flex-col" onClick={e => e.stopPropagation()}>
+                                <div className="bg-white rounded-2xl shadow-2xl w-full max-w-xl max-h-[90vh] flex flex-col" onClick={e => e.stopPropagation()}>
                                     {recentNominas.length === 0 && (
                                         <div className="p-6 text-center text-gray-500">
                                             No hay nómina por pagar.
@@ -3657,10 +3657,13 @@ Firma: __________________
                                                     const paid = nominaIsPaid(n, r.key);
                                                     return (
                                                         <div key={r.key} className={`flex items-center gap-3 px-3 py-2.5 rounded-lg ${paid ? 'bg-green-50' : 'bg-gray-50'}`}>
-                                                            <div className="flex-1 min-w-0 font-bold text-gray-800 truncate">{r.name}</div>
-                                                            <div className={`text-right font-black text-lg shrink-0 ${paid ? 'text-green-700' : 'text-gray-800'}`}>{formatCurrency(r.net)}</div>
+                                                            <div className="flex-1 min-w-0">
+                                                                <div className="font-bold text-gray-800 leading-tight">{r.name}</div>
+                                                                <div className={`sm:hidden font-black text-lg ${paid ? 'text-green-700' : 'text-gray-800'}`}>{formatCurrency(r.net)}</div>
+                                                            </div>
+                                                            <div className={`hidden sm:block text-right font-black text-lg shrink-0 ${paid ? 'text-green-700' : 'text-gray-800'}`}>{formatCurrency(r.net)}</div>
                                                             <button disabled={nominaBusy === r.key} onClick={() => toggleNominaRow(n, r)}
-                                                                className={`w-32 shrink-0 py-2 rounded-lg font-bold text-sm disabled:opacity-50 ${paid ? 'bg-green-600 text-white hover:bg-green-700' : 'border-2 border-green-600 text-green-700 bg-white hover:bg-green-50'}`}>
+                                                                className={`w-28 sm:w-32 shrink-0 py-2 rounded-lg font-bold text-sm disabled:opacity-50 ${paid ? 'bg-green-600 text-white hover:bg-green-700' : 'border-2 border-green-600 text-green-700 bg-white hover:bg-green-50'}`}>
                                                                 {nominaBusy === r.key ? <Loader2 className="w-4 h-4 animate-spin inline" /> : paid ? '✓ Entregado' : 'Entregar'}
                                                             </button>
                                                         </div>
@@ -4705,7 +4708,7 @@ Firma: __________________
                         {!isSent ? (
                             <div className="bg-yellow-50 border border-yellow-300 rounded-xl p-4 flex flex-col md:flex-row md:items-center gap-3 justify-between">
                                 <div className="font-bold text-yellow-800">🟡 Semana {period} · sin mandar a Caja · {nominaRows.filter(r => r.net > 0).length} empleados · {formatCurrency(cashTotal)} neto</div>
-                                <HoldButton onComplete={doSend} disabled={sending || nominaRows.length === 0} className="md:w-[420px]">
+                                <HoldButton onComplete={doSend} disabled={sending || nominaRows.length === 0} className="md:px-6 shrink-0">
                                     {sending ? 'Mandando...' : 'Mantén presionado para aprobar y mandar a Caja'}
                                 </HoldButton>
                             </div>
