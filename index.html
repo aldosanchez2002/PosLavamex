@@ -4621,10 +4621,62 @@ Firma: __________________
             );
         };
 
+        const MONTH_ABBR = ['Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun', 'Jul', 'Ago', 'Sep', 'Oct', 'Nov', 'Dic'];
+        const ROLE_LABEL = { SUPERVISOR: 'Supervisor', BOLERO: 'Bolero', WASHER: 'Lavador' };
+
+        // Resumen anual por empleado para aguinaldos: días presente por mes, total, primer y último día.
+        // Incluye empleados ocultos (ya no trabajan) y nombres que solo existen en la asistencia.
+        const buildAguinaldoRows = (employees, attendanceDocs) => {
+            const byName = {};
+            const seen = new Set(); // un día cuenta una sola vez aunque haya dos registros de la misma fecha
+            attendanceDocs.forEach(({ date, records }) => {
+                Object.entries(records || {}).forEach(([name, present]) => {
+                    if (!present || seen.has(name + '|' + date)) return;
+                    seen.add(name + '|' + date);
+                    const r = byName[name] || (byName[name] = { months: Array(12).fill(0), total: 0, first: null, last: null });
+                    r.months[Number(date.slice(5, 7)) - 1]++;
+                    r.total++;
+                    if (!r.first || date < r.first) r.first = date;
+                    if (!r.last || date > r.last) r.last = date;
+                });
+            });
+            // Un empleado registrado dos veces con el mismo nombre sale en una sola fila
+            const uniq = {};
+            employees.forEach(e => {
+                const u = uniq[e.name];
+                if (!u) uniq[e.name] = { ...e };
+                else { if (!e.archived) u.archived = false; if (!u.role && e.role) u.role = e.role; }
+            });
+            const rows = Object.values(uniq).map(e => {
+                const r = byName[e.name] || { months: Array(12).fill(0), total: 0, first: null, last: null };
+                return { name: e.name, role: ROLE_LABEL[e.role] || 'Lavador', status: e.archived ? 'Ya no trabaja' : 'Activo', ...r, note: '' };
+            });
+            const known = new Set(employees.map(e => e.name));
+            Object.entries(byName).forEach(([name, r]) => {
+                if (!known.has(name)) rows.push({ name, role: '', status: '', ...r, note: 'No está en Empleados (borrado o de prueba)' });
+            });
+            return rows.sort((x, y) => y.total - x.total || x.name.localeCompare(y.name));
+        };
+
+        const downloadAguinaldoCsv = (year, rows) => {
+            const esc = (v) => { const t = String(v ?? ''); return /[",\n;]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t; };
+            const head = ['Empleado', 'Rol', 'Estado', ...MONTH_ABBR, `Días presente ${year}`, 'Primer día presente', 'Último día presente', 'Nota'];
+            const lines = [head, ...rows.map(r => [r.name, r.role, r.status, ...r.months, r.total, r.first || '', r.last || '', r.note])].map(l => l.map(esc).join(','));
+            // BOM para que Excel abra bien los acentos
+            const blob = new Blob(['\ufeff' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url; a.download = `Asistencia_Aguinaldos_${year}.csv`;
+            document.body.appendChild(a); a.click(); a.remove();
+            setTimeout(() => URL.revokeObjectURL(url), 1000);
+        };
+
         const AdminAsistencia = () => {
             const { db } = useContext(AppContext);
             const [reportMonth, setReportMonth] = useState(new Date().toISOString().slice(0, 7));
             const [reportYear, setReportYear] = useState(String(new Date().getFullYear()));
+            const [aguinaldo, setAguinaldo] = useState(null); // { year, rows }
+            const [loadingAguinaldo, setLoadingAguinaldo] = useState(false);
 
             const fetchAllEmployees = async () => {
                 const snap = await getDocs(collection(db, "employees"));
@@ -4642,28 +4694,86 @@ Firma: __________________
                 PdfService.generateAttendance(reportMonth, allEmployees, attendanceData, daysInMonth);
             };
 
+            const fetchYearAttendance = () => getDocs(query(
+                collection(db, "attendance"),
+                where("month", ">=", `${reportYear}-01`),
+                where("month", "<=", `${reportYear}-12`)
+            ));
+
             const generateYearlyReport = async () => {
                 const allEmployees = await fetchAllEmployees();
-                const q = query(
-                    collection(db, "attendance"),
-                    where("month", ">=", `${reportYear}-01`),
-                    where("month", "<=", `${reportYear}-12`)
-                );
-                const snapshot = await getDocs(q);
+                const snapshot = await fetchYearAttendance();
                 const attendanceData = {};
                 snapshot.forEach(doc => { attendanceData[doc.id] = doc.data().records; });
                 PdfService.generateAttendanceYearly(reportYear, allEmployees, attendanceData);
             };
 
+            const generateAguinaldo = async () => {
+                setLoadingAguinaldo(true);
+                try {
+                    const [allEmployees, snapshot] = await Promise.all([fetchAllEmployees(), fetchYearAttendance()]);
+                    // Sin conexión, getDocs regresa una lista vacía del caché en vez de fallar
+                    if (snapshot.metadata.fromCache && snapshot.empty) { alert('No se pudo cargar la asistencia. Revisa la conexión e intenta de nuevo.'); return; }
+                    const docs = snapshot.docs.map(d => ({ date: d.data().date || d.id, records: d.data().records }));
+                    const rows = buildAguinaldoRows(allEmployees, docs);
+                    setAguinaldo({ year: reportYear, rows });
+                    downloadAguinaldoCsv(reportYear, rows);
+                } catch (e) {
+                    console.error('Error cargando asistencia para aguinaldos:', e);
+                    alert('No se pudo cargar la asistencia. Revisa la conexión e intenta de nuevo.');
+                } finally {
+                    setLoadingAguinaldo(false);
+                }
+            };
+
             return (
+                <div className="space-y-6">
                 <div className="bg-white p-6 rounded-xl shadow-sm border border-gray-200 max-w-lg mx-auto">
                     <h3 className="font-bold mb-4 text-gray-800 flex items-center"><Calendar className="mr-2" /> Reporte de Asistencia</h3>
                     <div className="mb-4"><label className="block text-sm font-bold text-gray-600 mb-2">Mes</label><input type="month" value={reportMonth} onChange={e => setReportMonth(e.target.value)} className="border p-3 rounded-lg w-full text-lg" /></div>
                     <Button onClick={generateAttendanceReport} className="w-full mb-6">Descargar PDF Mensual</Button>
                     <div className="border-t border-gray-200 pt-4">
                         <div className="mb-4"><label className="block text-sm font-bold text-gray-600 mb-2">Año</label><input type="number" value={reportYear} onChange={e => setReportYear(e.target.value)} min="2020" max="2099" className="border p-3 rounded-lg w-full text-lg" /></div>
-                        <Button onClick={generateYearlyReport} className="w-full">Descargar PDF Anual</Button>
+                        <Button onClick={generateYearlyReport} className="w-full mb-3">Descargar PDF Anual</Button>
+                        <Button onClick={generateAguinaldo} variant="success" className="w-full" disabled={loadingAguinaldo}>
+                            {loadingAguinaldo ? <><Loader2 size={18} className="animate-spin mr-2" /> Cargando...</> : <><Gift size={18} className="mr-2" /> Descargar asistencia para aguinaldos</>}
+                        </Button>
                     </div>
+                </div>
+
+                {aguinaldo && (
+                    <div className="bg-white rounded-xl shadow-sm border border-gray-200 overflow-hidden">
+                        <div className="p-4 bg-gray-50 border-b flex flex-wrap justify-between items-center gap-2">
+                            <div className="font-bold text-gray-700 flex items-center gap-2"><Gift className="w-4 h-4 text-green-600" /> Asistencia para aguinaldos {aguinaldo.year} · {aguinaldo.rows.length} empleados</div>
+                            <button onClick={() => downloadAguinaldoCsv(aguinaldo.year, aguinaldo.rows)} className="text-sm font-bold text-blue-600 hover:text-blue-800">Descargar de nuevo (Excel / CSV)</button>
+                        </div>
+                        <div className="overflow-auto max-h-[70vh]">
+                            <table className="w-full text-sm text-left whitespace-nowrap">
+                                <thead className="bg-gray-50 font-bold text-gray-700 sticky top-0 shadow-sm z-10">
+                                    <tr>
+                                        <th className="p-2">Empleado</th><th className="p-2">Rol</th><th className="p-2">Estado</th>
+                                        {MONTH_ABBR.map(m => <th key={m} className="p-2 text-center">{m}</th>)}
+                                        <th className="p-2 text-center bg-blue-50">Total</th><th className="p-2">Primer día</th><th className="p-2">Último día</th><th className="p-2">Nota</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    {aguinaldo.rows.map(r => (
+                                        <tr key={r.name} className={`border-t hover:bg-gray-50 ${r.status === 'Ya no trabaja' ? 'text-gray-500' : ''} ${r.note ? 'bg-amber-50' : ''}`}>
+                                            <td className="p-2 font-bold">{r.name}</td>
+                                            <td className="p-2">{r.role}</td>
+                                            <td className="p-2">{r.status}</td>
+                                            {r.months.map((n, i) => <td key={i} className="p-2 text-center">{n || ''}</td>)}
+                                            <td className="p-2 text-center font-black bg-blue-50">{r.total}</td>
+                                            <td className="p-2">{r.first || '—'}</td>
+                                            <td className="p-2">{r.last || '—'}</td>
+                                            <td className="p-2 text-amber-700 text-xs">{r.note}</td>
+                                        </tr>
+                                    ))}
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
+                )}
                 </div>
             );
         };
