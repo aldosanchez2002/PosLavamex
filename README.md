@@ -61,7 +61,7 @@ Users and passwords live in the Firestore collection `pos_credentials` and are m
 | `settings` | `prices`, `commissions`, `general` (exchange rate, snack price). |
 | `extras` | Extra services and their prices/commissions (one document per extra). |
 | `pos_credentials` | POS users (see above). |
-| `nominas` | One per pay week (`start_end`), created when the admin holds **Aprobar y mandar a Caja** in Nómina: each person's net and the PDF data, plus `payments` as the cashier marks envelopes **Entregado**. Each delivery also writes an approved `expenses` doc with category `NOMINA`, so it comes out of that day's corte. |
+| `nominas` | One per pay week (`start_end`), created when the admin holds **Aprobar y mandar a Caja** in Nómina: each person's net and the PDF data, plus `payments` as the cashier marks envelopes **Entregado**. Payroll cash comes from the on-site safe (filled by the daily retiros), not the register, so deliveries don't change the corte. |
 
 ## Making common changes
 

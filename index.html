@@ -1886,21 +1886,19 @@ Firma: __________________
                 await updateDoc(doc(db, "nominas", nominaDocId(n.start, n.end)), { status: 'WITHDRAWN' });
             });
 
-            // Caja: marca (o deshace) la entrega de un sobre. Cada entrega es un gasto aprobado de
-            // categoría NOMINA, así sale del efectivo esperado del corte de ese día.
+            // Caja: marca (o deshace) la entrega de un sobre. Solo registra el pago: el efectivo de la
+            // nómina sale de la caja fuerte (lo juntado con retiros), no de la caja, así que no toca el corte.
+            // Si a la caja fuerte le falta, la cajera hace un retiro por lo que falta, como siempre.
             const setNominaPayment = (n, row, delivered) => handleDbAction(async () => {
                 const id = nominaDocId(n.start, n.end);
-                const expenseRef = doc(db, "expenses", `nomina_${id}_${row.key}`);
+                const prev = nominaPayments(n)[row.key];
                 const batch = writeBatch(db);
                 if (delivered) {
-                    batch.set(expenseRef, {
-                        description: `Nómina ${formatNominaPeriod(n.start, n.end)} - ${row.name}`, amount: Math.round(row.net * 100) / 100, amountUsd: 0, rate: exRate,
-                        status: 'APPROVED', createdBy: role, gastoAjeno: false, category: 'NOMINA', nominaId: id, employee: row.name, timestamp: serverTimestamp()
-                    });
-                    batch.update(doc(db, "nominas", id), { [`payments.${row.key}`]: { amount: row.net, by: role, paidAt: serverTimestamp(), expenseId: expenseRef.id } });
+                    batch.update(doc(db, "nominas", id), { [`payments.${row.key}`]: { amount: row.net, by: role, paidAt: serverTimestamp() } });
                 } else {
-                    batch.update(expenseRef, { status: 'CANCELLED' });
                     batch.update(doc(db, "nominas", id), { [`payments.${row.key}`]: null });
+                    // Entregas hechas con la primera versión crearon un gasto NOMINA: se cancela para que no afecte el corte
+                    if (prev?.expenseId) batch.update(doc(db, "expenses", prev.expenseId), { status: 'CANCELLED' });
                 }
                 await batch.commit();
             });
