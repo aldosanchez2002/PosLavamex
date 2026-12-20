@@ -53,7 +53,8 @@ Users and passwords live in the Firestore collection `pos_credentials` and are m
 | `expenses` | Cash expenses from the register (MXN and/or USD), pending admin approval. |
 | `business_expenses` | Administrative expenses paid outside the register (do not affect the daily cash count). |
 | `cash_counts` | Arqueos (declared cash). |
-| `cash_drops` / `cash_ins` | Cash taken out of / added to the register. |
+| `cash_drops` / `cash_ins` | Cash taken out of / added to the register. A retiro (`cash_drops`) goes into the on-site safe as `PENDING_PICKUP`; a pickup marks it `PICKED_UP` (`pickedUpAt`, `pickedUpBy`, `pickupId`). |
+| `cash_pickups` | One per safe pickup (Admin → Reportes → Caja fuerte): what should have been in the safe (left last time + retiros − nómina delivered since the last pickup), what was counted, what was left and taken, and the retiro ids it closed. |
 | `deductions` | Payroll deductions (snacks, advances). |
 | `attendance` | Daily attendance. |
 | `employees` | Washers, supervisors and boleros. |

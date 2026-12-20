@@ -6014,6 +6014,214 @@ Firma: __________________
             );
         };
 
+        // Caja fuerte: los retiros diarios guardan efectivo en la caja fuerte del local; de ahí sale la
+        // nómina, y el admin recoge lo demás. Una recolección marca como recogidos todos los retiros
+        // pendientes y guarda cuánto debía haber contra cuánto se contó (colección cash_pickups).
+        const AdminCajaFuerte = () => {
+            const { db, role, exRate } = useContext(AppContext);
+            const [data, setData] = useState(null); // { drops, pickups, nominaMxn, nominaItems }
+            const [error, setError] = useState(null);
+            const [reload, setReload] = useState(0);
+            const [showPickup, setShowPickup] = useState(false);
+            const [cntMxn, setCntMxn] = useState('');
+            const [cntUsd, setCntUsd] = useState('');
+            const [note, setNote] = useState('');
+            const [leftMxn, setLeftMxn] = useState('');
+            const [leftUsd, setLeftUsd] = useState('');
+            const [saving, setSaving] = useState(false);
+
+            useEffect(() => {
+                let cancelled = false;
+                setData(null); setError(null);
+                (async () => {
+                    try {
+                        const dropsSnap = await getDocs(query(collection(db, "cash_drops"), where("status", "==", "PENDING_PICKUP")));
+                        if (dropsSnap.metadata.fromCache && dropsSnap.empty) throw new Error('offline');
+                        let pickups = [];
+                        try {
+                            const pickSnap = await getDocs(query(collection(db, "cash_pickups"), orderBy("timestamp", "desc"), limit(20)));
+                            pickups = pickSnap.docs.map(d => ({ id: d.id, ...d.data(), timestamp: d.data().timestamp?.toDate?.() || new Date() }));
+                        } catch (e) {
+                            if (String(e.code || e.message).includes('permission')) throw new Error('rules');
+                            throw e;
+                        }
+                        const since = pickups[0]?.timestamp || null;
+                        // Nómina entregada (sale de la caja fuerte) desde la última recolección
+                        const nomSnap = await getDocs(since
+                            ? query(collection(db, "nominas"), where("sentAt", ">=", new Date(since.getTime() - 35 * 864e5)))
+                            : collection(db, "nominas"));
+                        let nominaMxn = 0; const nominaItems = [];
+                        nomSnap.docs.forEach(d => {
+                            const n = d.data();
+                            let sum = 0, count = 0;
+                            Object.values(n.payments || {}).forEach(pay => {
+                                if (!pay) return;
+                                const at = pay.paidAt?.toDate ? pay.paidAt.toDate() : null;
+                                if (since && at && at <= since) return;
+                                sum += pay.amount || 0; count++;
+                            });
+                            if (count) { nominaMxn += sum; nominaItems.push({ label: formatNominaPeriod(n.start, n.end), sum, count }); }
+                        });
+                        const drops = dropsSnap.docs.map(d => ({ id: d.id, ...d.data(), timestamp: d.data().timestamp?.toDate?.() || new Date() })).sort((a, b) => b.timestamp - a.timestamp);
+                        if (!cancelled) setData({ drops, pickups, nominaMxn: Math.round(nominaMxn * 100) / 100, nominaItems });
+                    } catch (e) {
+                        console.error('Caja fuerte:', e);
+                        if (!cancelled) setError(e.message === 'rules' ? 'rules' : 'load');
+                    }
+                })();
+                return () => { cancelled = true; };
+            }, [reload]);
+
+            if (error === 'rules') return <div className="max-w-xl mx-auto bg-red-50 border border-red-200 text-red-700 rounded-xl p-6 text-center font-medium">Falta permitir la colección <b>cash_pickups</b> en las reglas de Firestore.</div>;
+            if (error) return <div className="max-w-xl mx-auto bg-red-50 border border-red-200 text-red-700 rounded-xl p-6 text-center font-medium space-y-3"><div>No se pudo cargar la caja fuerte. Revisa la conexión.</div><button onClick={() => setReload(r => r + 1)} className="px-4 py-2 rounded-lg bg-red-600 text-white font-bold">Reintentar</button></div>;
+            if (!data) return <div className="flex items-center justify-center p-12 text-gray-500 gap-2"><Loader2 className="animate-spin" size={20} /> Cargando caja fuerte...</div>;
+
+            const { drops, pickups, nominaMxn, nominaItems } = data;
+            const last = pickups[0] || null;
+            const initial = !last;
+            const retirosMxn = Math.round(drops.reduce((a, d) => a + (d.amountMxn || 0), 0) * 100) / 100;
+            const retirosUsd = Math.round(drops.reduce((a, d) => a + (d.amountUsd || 0), 0) * 100) / 100;
+            // Lo que se dejó en la caja fuerte en la última recolección + retiros − nómina
+            const prevLeftMxn = last?.leftMxn || 0, prevLeftUsd = last?.leftUsd || 0;
+            const expectedMxn = Math.round((prevLeftMxn + retirosMxn - nominaMxn) * 100) / 100;
+            const expectedUsd = Math.round((prevLeftUsd + retirosUsd) * 100) / 100;
+            const fmtUsd = (n) => `US$${(n || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+            const fmtDT = (d) => d.toLocaleString('es-MX', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+            const diffMxn = (parseFloat(cntMxn) || 0) - expectedMxn;
+            const diffUsd = (parseFloat(cntUsd) || 0) - expectedUsd;
+
+            const openPickup = () => { setCntMxn(initial ? '' : String(Math.max(0, expectedMxn))); setCntUsd(initial ? '' : String(expectedUsd)); setNote(''); setLeftMxn(''); setLeftUsd(''); setShowPickup(true); };
+            const savePickup = () => handleDbAction(async () => {
+                if (saving) return;
+                if (cntMxn === '' && cntUsd === '') return alert('Escribe cuánto se contó en la caja fuerte.');
+                if ((parseFloat(leftMxn) || 0) > (parseFloat(cntMxn) || 0) || (parseFloat(leftUsd) || 0) > (parseFloat(cntUsd) || 0)) return alert('Lo que se deja no puede ser más de lo contado.');
+                setSaving(true);
+                try {
+                    const pickupRef = doc(collection(db, "cash_pickups"));
+                    const ids = drops.map(d => d.id);
+                    const record = {
+                        timestamp: serverTimestamp(), by: role, initial, note: note.trim(), rate: exRate,
+                        countedMxn: parseFloat(cntMxn) || 0, countedUsd: parseFloat(cntUsd) || 0,
+                        expectedMxn: initial ? null : expectedMxn, expectedUsd: initial ? null : expectedUsd,
+                        retirosMxn, retirosUsd, retiroCount: ids.length, retiroIds: ids, nominaMxn,
+                        prevLeftMxn, prevLeftUsd,
+                        leftMxn: parseFloat(leftMxn) || 0, leftUsd: parseFloat(leftUsd) || 0,
+                        takenMxn: (parseFloat(cntMxn) || 0) - (parseFloat(leftMxn) || 0), takenUsd: (parseFloat(cntUsd) || 0) - (parseFloat(leftUsd) || 0),
+                    };
+                    // Lotes de 400 (Firestore permite 500 escrituras por lote)
+                    for (let i = 0; i < Math.max(ids.length, 1); i += 400) {
+                        const batch = writeBatch(db);
+                        if (i === 0) batch.set(pickupRef, record);
+                        ids.slice(i, i + 400).forEach(id => batch.update(doc(db, "cash_drops", id), { status: 'PICKED_UP', pickedUpAt: serverTimestamp(), pickedUpBy: role, pickupId: pickupRef.id }));
+                        await batch.commit();
+                    }
+                    setShowPickup(false);
+                    setReload(r => r + 1);
+                } finally {
+                    setSaving(false);
+                }
+            });
+
+            return (
+                <div className="max-w-3xl mx-auto space-y-4">
+                    <div className="bg-white rounded-xl shadow-sm border p-5 space-y-4">
+                        <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+                            <div>
+                                <div className="text-sm font-bold text-gray-500 flex items-center gap-2"><Lock size={16} /> Caja fuerte</div>
+                                {initial ? (
+                                    <div className="text-2xl font-black text-gray-800 mt-1">{drops.length} retiros sin recoger</div>
+                                ) : (
+                                    <>
+                                        <div className="text-sm text-gray-500 mt-1">Debería haber</div>
+                                        <div className="text-3xl font-black text-gray-800">{formatCurrency(expectedMxn)} <span className="text-xl text-gray-500">· {fmtUsd(expectedUsd)}</span></div>
+                                    </>
+                                )}
+                            </div>
+                            <Button onClick={openPickup} variant="success" className="shrink-0"><Banknote size={18} className="mr-1" /> Registrar recolección</Button>
+                        </div>
+                        {initial ? (
+                            <div className="bg-amber-50 border border-amber-200 text-amber-800 text-sm rounded-lg p-3">
+                                Primera recolección: los {drops.length} retiros anteriores ({formatCurrency(retirosMxn)} · {fmtUsd(retirosUsd)}) se marcarán como recogidos. Cuenta lo que hay ahora en la caja fuerte; desde ahí la app calcula cuánto debería haber.
+                            </div>
+                        ) : (
+                            <div className="text-sm text-gray-700 border-t pt-3 space-y-1">
+                                {(prevLeftMxn > 0 || prevLeftUsd > 0) && <div className="flex justify-between"><span>Se dejó en la última recolección</span><span className="font-bold">{formatCurrency(prevLeftMxn)} · {fmtUsd(prevLeftUsd)}</span></div>}
+                                <div className="flex justify-between"><span>{prevLeftMxn > 0 || prevLeftUsd > 0 ? '+ ' : ''}Retiros sin recoger ({drops.length})</span><span className="font-bold">{formatCurrency(retirosMxn)} · {fmtUsd(retirosUsd)}</span></div>
+                                <div className="flex justify-between"><span>− Nómina entregada {nominaItems.length ? `(${nominaItems.map(n => n.label).join(', ')})` : ''}</span><span className="font-bold text-red-600">−{formatCurrency(nominaMxn)}</span></div>
+                                <div className="flex justify-between border-t pt-1"><span className="font-bold">= Debería haber</span><span className="font-black">{formatCurrency(expectedMxn)} · {fmtUsd(expectedUsd)}</span></div>
+                                <div className="text-xs text-gray-500 pt-1">Última recolección: {fmtDT(last.timestamp)} · contado {formatCurrency(last.countedMxn)} · {fmtUsd(last.countedUsd)}{last.leftMxn || last.leftUsd ? ` · se dejó ${formatCurrency(last.leftMxn || 0)} · ${fmtUsd(last.leftUsd || 0)}` : ''}</div>
+                            </div>
+                        )}
+                    </div>
+
+                    <div className="bg-white rounded-xl shadow-sm border overflow-hidden">
+                        <div className="p-3 bg-gray-50 border-b font-bold text-gray-700">Retiros sin recoger ({drops.length})</div>
+                        <div className="max-h-[50vh] overflow-auto">
+                            <table className="w-full text-sm">
+                                <thead className="bg-gray-50 text-gray-600 sticky top-0"><tr><th className="p-2 text-left">Fecha</th><th className="p-2 text-left">Código</th><th className="p-2 text-right">MXN</th><th className="p-2 text-right">USD</th></tr></thead>
+                                <tbody>
+                                    {drops.slice(0, 100).map(d => <tr key={d.id} className="border-t"><td className="p-2">{fmtDT(d.timestamp)}</td><td className="p-2 font-mono text-xs text-gray-500">{d.code}</td><td className="p-2 text-right font-bold">{formatCurrency(d.amountMxn || 0)}</td><td className="p-2 text-right">{d.amountUsd ? fmtUsd(d.amountUsd) : ''}</td></tr>)}
+                                    {drops.length > 100 && <tr className="border-t"><td colSpan="4" className="p-2 text-center text-gray-400">… y {drops.length - 100} más</td></tr>}
+                                    {drops.length === 0 && <tr><td colSpan="4" className="p-4 text-center text-gray-400">No hay retiros pendientes.</td></tr>}
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
+
+                    {pickups.length > 0 && (
+                        <div className="bg-white rounded-xl shadow-sm border overflow-hidden">
+                            <div className="p-3 bg-gray-50 border-b font-bold text-gray-700">Recolecciones</div>
+                            <table className="w-full text-sm">
+                                <thead className="bg-gray-50 text-gray-600"><tr><th className="p-2 text-left">Fecha</th><th className="p-2 text-right">Retiros</th><th className="p-2 text-right">Debía haber</th><th className="p-2 text-right">Contado</th><th className="p-2 text-right">Diferencia</th><th className="p-2 text-right">Se llevó</th></tr></thead>
+                                <tbody>
+                                    {pickups.map(pk => {
+                                        const dm = pk.expectedMxn == null ? null : Math.round(((pk.countedMxn || 0) - pk.expectedMxn) * 100) / 100;
+                                        return (
+                                            <tr key={pk.id} className="border-t">
+                                                <td className="p-2">{fmtDT(pk.timestamp)}{pk.note ? <div className="text-xs text-gray-500">{pk.note}</div> : null}</td>
+                                                <td className="p-2 text-right">{pk.retiroCount}</td>
+                                                <td className="p-2 text-right">{pk.expectedMxn == null ? <span className="text-gray-400">inicial</span> : formatCurrency(pk.expectedMxn)}</td>
+                                                <td className="p-2 text-right font-bold">{formatCurrency(pk.countedMxn || 0)}{pk.countedUsd ? <div className="text-xs font-normal text-gray-500">{fmtUsd(pk.countedUsd)}</div> : null}</td>
+                                                <td className={`p-2 text-right font-bold ${dm == null ? 'text-gray-400' : Math.abs(dm) < 1 ? 'text-green-600' : 'text-red-600'}`}>{dm == null ? '—' : `${dm > 0 ? '+' : ''}${formatCurrency(dm)}`}</td>
+                                                <td className="p-2 text-right">{formatCurrency(pk.takenMxn ?? pk.countedMxn ?? 0)}{(pk.leftMxn || pk.leftUsd) ? <div className="text-xs text-gray-500">dejó {formatCurrency(pk.leftMxn || 0)}</div> : null}</td>
+                                            </tr>
+                                        );
+                                    })}
+                                </tbody>
+                            </table>
+                        </div>
+                    )}
+
+                    {showPickup && (
+                        <Modal title="Registrar recolección" icon={Banknote} onClose={() => setShowPickup(false)} footer={
+                            <div className="flex gap-2">
+                                <Button onClick={() => setShowPickup(false)} variant="secondary" className="flex-1">Cancelar</Button>
+                                <Button onClick={savePickup} variant="success" className="flex-1" disabled={saving}>{saving ? <Loader2 className="w-4 h-4 animate-spin" /> : 'Guardar'}</Button>
+                            </div>
+                        }>
+                            <div className="space-y-3">
+                                <p className="text-sm text-gray-600">Cuenta el efectivo de la caja fuerte. Se marcarán como recogidos los {drops.length} retiros pendientes.</p>
+                                {!initial && <div className="text-sm bg-gray-50 rounded-lg p-2">Debería haber <b>{formatCurrency(expectedMxn)}</b> · <b>{fmtUsd(expectedUsd)}</b></div>}
+                                <div><label className="block text-sm font-bold text-gray-600 mb-1">Contado (MXN)</label><input type="number" value={cntMxn} onChange={e => setCntMxn(e.target.value)} className="w-full border p-3 rounded-lg text-lg font-bold" placeholder="0.00" /></div>
+                                <div><label className="block text-sm font-bold text-gray-600 mb-1">Contado (USD)</label><input type="number" value={cntUsd} onChange={e => setCntUsd(e.target.value)} className="w-full border p-3 rounded-lg text-lg font-bold" placeholder="0.00" /></div>
+                                {!initial && (cntMxn !== '' || cntUsd !== '') && (
+                                    <div className={`text-sm font-bold rounded-lg p-2 ${Math.abs(diffMxn) < 1 && Math.abs(diffUsd) < 0.5 ? 'bg-green-50 text-green-700' : 'bg-red-50 text-red-700'}`}>
+                                        Diferencia: {diffMxn > 0 ? '+' : ''}{formatCurrency(diffMxn)} · {diffUsd > 0 ? '+' : ''}{fmtUsd(diffUsd)}
+                                    </div>
+                                )}
+                                <div className="grid grid-cols-2 gap-2">
+                                    <div><label className="block text-xs font-bold text-gray-600 mb-1">Se deja en la caja fuerte (MXN)</label><input type="number" value={leftMxn} onChange={e => setLeftMxn(e.target.value)} className="w-full border p-2.5 rounded-lg" placeholder="0" /></div>
+                                    <div><label className="block text-xs font-bold text-gray-600 mb-1">Se deja (USD)</label><input type="number" value={leftUsd} onChange={e => setLeftUsd(e.target.value)} className="w-full border p-2.5 rounded-lg" placeholder="0" /></div>
+                                </div>
+                                <div className="text-sm text-gray-600">Se lleva: <b>{formatCurrency((parseFloat(cntMxn) || 0) - (parseFloat(leftMxn) || 0))}</b> · <b>{fmtUsd((parseFloat(cntUsd) || 0) - (parseFloat(leftUsd) || 0))}</b></div>
+                                <div><label className="block text-sm font-bold text-gray-600 mb-1">Nota (opcional)</label><input value={note} onChange={e => setNote(e.target.value)} className="w-full border p-3 rounded-lg" placeholder="Ej. faltaron $200" /></div>
+                            </div>
+                        </Modal>
+                    )}
+                </div>
+            );
+        };
+
         const AdminReportes = () => {
             const [subTab, setSubTab] = useState('CORTE');
             const subTabs = [
@@ -6023,6 +6231,7 @@ Firma: __________________
                 { id: 'MERCANCIA', label: 'Mercancía' },
                 { id: 'GASTOS', label: 'Historial Gastos' },
                 { id: 'EFECTIVO', label: 'Agregar Efectivo' },
+                { id: 'CAJA_FUERTE', label: 'Caja fuerte' },
             ];
             return (
                 <div className="space-y-4">
@@ -6037,6 +6246,7 @@ Firma: __________________
                     {subTab === 'MERCANCIA' && <AdminMercancia />}
                     {subTab === 'GASTOS' && <AdminHistorialGastos />}
                     {subTab === 'EFECTIVO' && <AdminAgregarEfectivo />}
+                    {subTab === 'CAJA_FUERTE' && <AdminCajaFuerte />}
                 </div>
             );
         };
