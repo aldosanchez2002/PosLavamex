@@ -6073,8 +6073,8 @@ Firma: __________________
             }, [reload]);
 
             if (error === 'rules') return <div className="max-w-xl mx-auto bg-red-50 border border-red-200 text-red-700 rounded-xl p-6 text-center font-medium">Falta permitir la colección <b>cash_pickups</b> en las reglas de Firestore.</div>;
-            if (error) return <div className="max-w-xl mx-auto bg-red-50 border border-red-200 text-red-700 rounded-xl p-6 text-center font-medium space-y-3"><div>No se pudo cargar la caja fuerte. Revisa la conexión.</div><button onClick={() => setReload(r => r + 1)} className="px-4 py-2 rounded-lg bg-red-600 text-white font-bold">Reintentar</button></div>;
-            if (!data) return <div className="flex items-center justify-center p-12 text-gray-500 gap-2"><Loader2 className="animate-spin" size={20} /> Cargando caja fuerte...</div>;
+            if (error) return <div className="max-w-xl mx-auto bg-red-50 border border-red-200 text-red-700 rounded-xl p-6 text-center font-medium space-y-3"><div>No se pudo cargar Guardar retiro. Revisa la conexión.</div><button onClick={() => setReload(r => r + 1)} className="px-4 py-2 rounded-lg bg-red-600 text-white font-bold">Reintentar</button></div>;
+            if (!data) return <div className="flex items-center justify-center p-12 text-gray-500 gap-2"><Loader2 className="animate-spin" size={20} /> Cargando Guardar retiro...</div>;
 
             const { drops, pickups, nominaMxn, nominaItems } = data;
             const last = pickups[0] || null;
@@ -6093,7 +6093,7 @@ Firma: __________________
             const openPickup = () => { setCntMxn(initial ? '' : String(Math.max(0, expectedMxn))); setCntUsd(initial ? '' : String(expectedUsd)); setNote(''); setLeftMxn(''); setLeftUsd(''); setShowPickup(true); };
             const savePickup = () => handleDbAction(async () => {
                 if (saving) return;
-                if (cntMxn === '' && cntUsd === '') return alert('Escribe cuánto se contó en la caja fuerte.');
+                if (cntMxn === '' && cntUsd === '') return alert('Escribe cuánto se contó en Guardar retiro.');
                 if ((parseFloat(leftMxn) || 0) > (parseFloat(cntMxn) || 0) || (parseFloat(leftUsd) || 0) > (parseFloat(cntUsd) || 0)) return alert('Lo que se deja no puede ser más de lo contado.');
                 setSaving(true);
                 try {
@@ -6127,7 +6127,7 @@ Firma: __________________
                     <div className="bg-white rounded-xl shadow-sm border p-5 space-y-4">
                         <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
                             <div>
-                                <div className="text-sm font-bold text-gray-500 flex items-center gap-2"><Lock size={16} /> Caja fuerte</div>
+                                <div className="text-sm font-bold text-gray-500 flex items-center gap-2"><Lock size={16} /> Guardar retiro</div>
                                 {initial ? (
                                     <div className="text-2xl font-black text-gray-800 mt-1">{drops.length} retiros sin recoger</div>
                                 ) : (
@@ -6141,7 +6141,7 @@ Firma: __________________
                         </div>
                         {initial ? (
                             <div className="bg-amber-50 border border-amber-200 text-amber-800 text-sm rounded-lg p-3">
-                                Primera recolección: los {drops.length} retiros anteriores ({formatCurrency(retirosMxn)} · {fmtUsd(retirosUsd)}) se marcarán como recogidos. Cuenta lo que hay ahora en la caja fuerte; desde ahí la app calcula cuánto debería haber.
+                                Primera recolección: los {drops.length} retiros anteriores ({formatCurrency(retirosMxn)} · {fmtUsd(retirosUsd)}) se marcarán como recogidos. Cuenta lo que hay ahora en Guardar retiro; desde ahí la app calcula cuánto debería haber.
                             </div>
                         ) : (
                             <div className="text-sm text-gray-700 border-t pt-3 space-y-1">
@@ -6200,7 +6200,7 @@ Firma: __________________
                             </div>
                         }>
                             <div className="space-y-3">
-                                <p className="text-sm text-gray-600">Cuenta el efectivo de la caja fuerte. Se marcarán como recogidos los {drops.length} retiros pendientes.</p>
+                                <p className="text-sm text-gray-600">Cuenta el efectivo de Guardar retiro. Se marcarán como recogidos los {drops.length} retiros pendientes.</p>
                                 {!initial && <div className="text-sm bg-gray-50 rounded-lg p-2">Debería haber <b>{formatCurrency(expectedMxn)}</b> · <b>{fmtUsd(expectedUsd)}</b></div>}
                                 <div><label className="block text-sm font-bold text-gray-600 mb-1">Contado (MXN)</label><input type="number" value={cntMxn} onChange={e => setCntMxn(e.target.value)} className="w-full border p-3 rounded-lg text-lg font-bold" placeholder="0.00" /></div>
                                 <div><label className="block text-sm font-bold text-gray-600 mb-1">Contado (USD)</label><input type="number" value={cntUsd} onChange={e => setCntUsd(e.target.value)} className="w-full border p-3 rounded-lg text-lg font-bold" placeholder="0.00" /></div>
@@ -6210,7 +6210,7 @@ Firma: __________________
                                     </div>
                                 )}
                                 <div className="grid grid-cols-2 gap-2">
-                                    <div><label className="block text-xs font-bold text-gray-600 mb-1">Se deja en la caja fuerte (MXN)</label><input type="number" value={leftMxn} onChange={e => setLeftMxn(e.target.value)} className="w-full border p-2.5 rounded-lg" placeholder="0" /></div>
+                                    <div><label className="block text-xs font-bold text-gray-600 mb-1">Se deja en Guardar retiro (MXN)</label><input type="number" value={leftMxn} onChange={e => setLeftMxn(e.target.value)} className="w-full border p-2.5 rounded-lg" placeholder="0" /></div>
                                     <div><label className="block text-xs font-bold text-gray-600 mb-1">Se deja (USD)</label><input type="number" value={leftUsd} onChange={e => setLeftUsd(e.target.value)} className="w-full border p-2.5 rounded-lg" placeholder="0" /></div>
                                 </div>
                                 <div className="text-sm text-gray-600">Se lleva: <b>{formatCurrency((parseFloat(cntMxn) || 0) - (parseFloat(leftMxn) || 0))}</b> · <b>{fmtUsd((parseFloat(cntUsd) || 0) - (parseFloat(leftUsd) || 0))}</b></div>
@@ -6231,7 +6231,7 @@ Firma: __________________
                 { id: 'MERCANCIA', label: 'Mercancía' },
                 { id: 'GASTOS', label: 'Historial Gastos' },
                 { id: 'EFECTIVO', label: 'Agregar Efectivo' },
-                { id: 'CAJA_FUERTE', label: 'Caja fuerte' },
+                { id: 'CAJA_FUERTE', label: 'Guardar retiro' },
             ];
             return (
                 <div className="space-y-4">
