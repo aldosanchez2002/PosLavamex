@@ -344,6 +344,7 @@
             const [cashCounts, setCashCounts] = useState([]);
             const [employees, setEmployees] = useState([]);
             const [attendance, setAttendance] = useState([]);
+            const [nominas, setNominas] = useState([]);
             const [deductions, setDeductions] = useState([]);
             const [loading, setLoading] = useState(true);
 
@@ -366,17 +367,19 @@
                         const empPromise = getDocs(query(collection(db, "employees")));
                         const attendancePromise = getDocs(collection(db, "attendance"));
                         const deductionsPromise = getDocs(query(collection(db, "deductions"), orderBy("timestamp", "desc")));
+                        // Nóminas mandadas a Caja desde el POS (lo realmente aprobado/pagado por semana)
+                        const nominasPromise = getDocs(collection(db, "nominas")).catch(err => { console.error(err); return { docs: [] }; });
 
-                        const [tSnap, eSnap, beSnap, ccSnap, empSnap, attSnap, dedSnap] = await Promise.all([ticketsPromise, expensesPromise, bizExpPromise, cashCountsPromise, empPromise, attendancePromise, deductionsPromise]);
+                        const [tSnap, eSnap, beSnap, ccSnap, empSnap, attSnap, dedSnap, nomSnap] = await Promise.all([ticketsPromise, expensesPromise, bizExpPromise, cashCountsPromise, empPromise, attendancePromise, deductionsPromise, nominasPromise]);
 
-                        setTickets(tSnap.docs.map(d => ({ id: d.id, ...d.data(), date: d.data().timestamp?.toDate() || new Date() })).filter(t => t.status === 'PAID' || t.status === 'ARCHIVED'));
+                        setTickets(tSnap.docs.map(d => { const date = d.data().timestamp?.toDate() || new Date(); return { id: d.id, ...d.data(), date, paidDate: d.data().paidAt?.toDate() || date }; }).filter(t => t.status === 'PAID' || t.status === 'ARCHIVED'));
+                        setNominas(nomSnap.docs.map(d => d.data()).filter(n => n.status === 'SENT'));
                         // Gastos de caja pueden traer una parte en USD: se convierte a MXN con el tipo de cambio guardado en el gasto.
                         setExpenses(eSnap.docs.map(d => {
                             const data = d.data();
                             const amount = (data.amount || 0) + (data.amountUsd || 0) * (data.rate || 18.10);
                             return { id: d.id, ...data, amount, date: data.timestamp?.toDate() || new Date() };
-                        // Los pagos de nómina entregados en Caja (categoría NOMINA) ya están dentro del costo de mano de obra
-                        }).filter(e => e.status === 'APPROVED' && e.category !== 'NOMINA'));
+                        }).filter(e => e.status === 'APPROVED'));
                         setBizExpenses(beSnap.docs.map(d => ({ id: d.id, ...d.data(), date: d.data().timestamp?.toDate() || new Date() })));
                         setCashCounts(ccSnap.docs.map(d => ({ id: d.id, ...d.data(), date: d.data().timestamp?.toDate() || new Date() })));
                         setEmployees(empSnap.docs.map(d => ({ id: d.id, ...d.data() })));
@@ -458,14 +461,10 @@
                 const fDeductions = deductions.filter(filterDate);
 
                 // --- 1. Financials ---
-                const totalRevenue = fTickets.reduce((acc, t) => acc + (t.price || 0), 0);
-                const laborCommission = fTickets.reduce((acc, t) => acc + (t.commission || 0), 0);
-
-                const salariedEmployees = employees.filter(e => e.active && (parseFloat(e.baseSalary) || 0) > 0);
-                const weeklyFixedLabor = salariedEmployees.reduce((acc, e) => acc + (parseFloat(e.baseSalary) || 0), 0);
-                const salariedCount = salariedEmployees.length;
-
-                const activeSupervisors = employees.filter(e => e.active && (e.role === 'SUPERVISOR' || e.isSupervisor === true));
+                // Las cortesías no son ingreso (la lavada no se cobra)
+                const isCortesia = (t) => t.paymentDetails?.method === 'CORTESIA';
+                const totalRevenue = fTickets.reduce((acc, t) => acc + (isCortesia(t) ? 0 : (t.price || 0)), 0);
+                const cortesiaCount = fTickets.filter(isCortesia).length;
 
                 let daysInRange = 1;
                 if (fTickets.length > 0) {
@@ -474,32 +473,80 @@
                     const maxD = new Date(Math.max(...dates));
                     daysInRange = Math.max(1, Math.ceil((maxD - minD) / (1000 * 60 * 60 * 24)) + 1);
                 }
-                const laborSalary = (weeklyFixedLabor / 7) * daysInRange;
 
-                const supervisorSalesCommTotal = activeSupervisors.reduce((acc, emp) => {
-                    const pct = parseFloat(emp.commissionPct) || parseFloat(emp.commissionPercent) || 0;
-                    return acc + (totalRevenue * (pct / 100));
-                }, 0);
-
-                let totalBoleadaRevenue = 0;
-                fTickets.forEach(t => {
-                    if (t.extras && Array.isArray(t.extras)) {
-                        t.extras.forEach(e => {
-                            if (['BOLEADA', 'QA_BOLEADA'].includes(e.id)) {
-                                totalBoleadaRevenue += (e.price || 0);
-                            }
-                        });
-                    }
+                // --- Mano de obra por día ---
+                // Por semana de pago (sábado a viernes). Si la semana tiene nómina mandada desde el POS se usa lo
+                // registrado (bruto por persona, repartido entre los 7 días). Si no, se estima con las mismas reglas
+                // de la pantalla de Nómina: comisión de cada ticket (34% si no tiene), supervisores por días de
+                // asistencia (sueldo + % de ventas sin cortesías) y bolero por boleadas, incluyendo a quien ya no trabaja.
+                const ld = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+                const addDays = (d, n) => new Date(d.getFullYear(), d.getMonth(), d.getDate() + n, 12);
+                const weekStartOf = (d) => addDays(d, -((d.getDay() + 1) % 7));
+                const dayLabor = {}; // fecha → { wash, sup, bolero, paid }
+                const dayObj = (k) => dayLabor[k] || (dayLabor[k] = { wash: 0, sup: 0, bolero: 0, paid: false });
+                const presentByDay = {};
+                attendance.forEach(a => { const k = a.date || a.id; presentByDay[k] = new Set(Object.entries(a.records || {}).filter(([, v]) => v).map(([n]) => n)); });
+                const supervisors = employees.filter(e => e.role === 'SUPERVISOR' || e.isSupervisor === true);
+                const boleros = employees.filter(e => e.role === 'BOLERO');
+                const recorded = Object.fromEntries(nominas.map(n => [`${n.start}_${n.end}`, n]));
+                const weeks = {};
+                tickets.forEach(t => {
+                    const ws = ld(weekStartOf(t.paidDate));
+                    (weeks[ws] || (weeks[ws] = [])).push(t);
                 });
-
-                const activeBoleros = employees.filter(e => e.active && e.role === 'BOLERO');
-                const boleroCommTotal = activeBoleros.reduce((acc, emp) => {
-                    const pct = parseFloat(emp.commissionPct) || 50;
-                    return acc + (totalBoleadaRevenue * (pct / 100));
-                }, 0);
-
-                const totalLabor = laborCommission + laborSalary + supervisorSalesCommTotal + boleroCommTotal;
-                const operationalExp = fExpenses.filter(e => !e.gastoAjeno).reduce((acc, e) => acc + (e.amount || 0), 0);
+                attendance.forEach(a => { const k = a.date || a.id; if (!k) return; const [y, m, d] = k.split('-').map(Number); const ws = ld(weekStartOf(new Date(y, m - 1, d, 12))); weeks[ws] = weeks[ws] || []; });
+                Object.entries(weeks).forEach(([ws, wTickets]) => {
+                    const [y, m, d] = ws.split('-').map(Number);
+                    const start = new Date(y, m - 1, d, 12);
+                    const days = Array.from({ length: 7 }, (_, i) => ld(addDays(start, i)));
+                    const nom = recorded[`${days[0]}_${days[6]}`];
+                    if (nom) {
+                        let wash = 0, sup = 0, bolero = 0;
+                        (nom.rows || []).forEach(r => {
+                            const g = r.gross || 0;
+                            if (r.role === 'SUPERVISOR') sup += g; else if (r.role === 'BOLERO') bolero += g; else wash += g;
+                        });
+                        days.forEach(k => { const o = dayObj(k); o.wash += wash / 7; o.sup += sup / 7; o.bolero += bolero / 7; o.paid = true; });
+                        return;
+                    }
+                    let weekGross = 0, weekBoleadas = 0;
+                    wTickets.forEach(t => {
+                        if (!isCortesia(t)) weekGross += t.price || 0;
+                        (t.extras || []).forEach(e => { if (['BOLEADA', 'QA_BOLEADA'].includes(e.id)) weekBoleadas += e.price || 0; });
+                        const washers = t.washers || (t.washer ? [t.washer] : []);
+                        if (washers.length) dayObj(ld(t.paidDate)).wash += (t.commission || Math.round((t.price || 0) * 0.34 * 100) / 100);
+                    });
+                    const workdays = days.filter((k, i) => addDays(start, i).getDay() !== 2).length; // descanso martes
+                    supervisors.forEach(emp => {
+                        const base = parseFloat(emp.baseSalary) || 0;
+                        const pct = parseFloat(emp.commissionPct) || parseFloat(emp.commissionPercent) || 0;
+                        const weekPay = base + weekGross * pct / 100;
+                        days.forEach(k => { if (presentByDay[k]?.has(emp.name)) dayObj(k).sup += weekPay / workdays; });
+                    });
+                    boleros.forEach(emp => {
+                        if (!days.some(k => presentByDay[k]?.has(emp.name))) return;
+                        const pct = parseFloat(emp.commissionPct) || 50;
+                        wTickets.forEach(t => (t.extras || []).forEach(e => { if (['BOLEADA', 'QA_BOLEADA'].includes(e.id)) dayObj(ld(t.paidDate)).bolero += (e.price || 0) * pct / 100; }));
+                    });
+                });
+                // Días que caen en el filtro de fechas
+                const dayInFilter = (k) => { const [y, m, d] = k.split('-').map(Number); return filterDate({ date: new Date(y, m - 1, d, 12) }); };
+                let laborCommission = 0, supervisorLabor = 0, boleroCommTotal = 0, laborPaid = 0, laborEstimated = 0;
+                const laborByMonth = {};
+                Object.entries(dayLabor).forEach(([k, o]) => {
+                    if (!dayInFilter(k)) return;
+                    const tot = o.wash + o.sup + o.bolero;
+                    laborCommission += o.wash; supervisorLabor += o.sup; boleroCommTotal += o.bolero;
+                    if (o.paid) laborPaid += tot; else laborEstimated += tot;
+                    const mk = k.slice(0, 7);
+                    const lm = laborByMonth[mk] || (laborByMonth[mk] = { total: 0, paid: 0 });
+                    lm.total += tot; if (o.paid) lm.paid += tot;
+                });
+                const totalLabor = laborCommission + supervisorLabor + boleroCommTotal;
+                // Los avances son nómina adelantada: ya están dentro de la mano de obra, no son gasto
+                const isAvance = (e) => categorizeExpense(e) === 'AVANCES';
+                const avancesTotal = fExpenses.filter(e => !e.gastoAjeno && isAvance(e)).reduce((acc, e) => acc + (e.amount || 0), 0);
+                const operationalExp = fExpenses.filter(e => !e.gastoAjeno && !isAvance(e)).reduce((acc, e) => acc + (e.amount || 0), 0);
                 const adminExp = fBizExpenses.reduce((acc, e) => acc + (e.amount || 0), 0);
                 const totalOpExpenses = operationalExp + adminExp;
 
@@ -511,14 +558,13 @@
                 const totalOpExpensesPct = totalRevenue > 0 ? (totalOpExpenses / totalRevenue) * 100 : 0;
 
                 const laborCommPct = totalRevenue > 0 ? (laborCommission / totalRevenue) * 100 : 0;
-                const laborSupCommPct = totalRevenue > 0 ? (supervisorSalesCommTotal / totalRevenue) * 100 : 0;
+                const laborSupPct = totalRevenue > 0 ? (supervisorLabor / totalRevenue) * 100 : 0;
                 const laborBoleroCommPct = totalRevenue > 0 ? (boleroCommTotal / totalRevenue) * 100 : 0;
-                const laborSalaryPct = totalRevenue > 0 ? (laborSalary / totalRevenue) * 100 : 0;
 
                 const avgTicket = totalRevenue / (fTickets.length || 1);
                 const avgTicketsPerDay = fTickets.length > 0 ? fTickets.length / daysInRange : 0;
 
-                const allExpensesForPeriod = [...fExpenses.filter(e => !e.gastoAjeno), ...fBizExpenses];
+                const allExpensesForPeriod = [...fExpenses.filter(e => !e.gastoAjeno && !isAvance(e)), ...fBizExpenses];
 
                 // --- Estructura de gastos por categoría (usa e.category o clasificación por palabra clave) ---
                 const catAgg = {};
@@ -556,8 +602,9 @@
                     return monthlyStats[key];
                 }
 
-                fTickets.forEach(t => { const m = getMonthObj(t.date); m.revenue += (t.price || 0); m.labor += (t.commission || 0); m.tickets += 1; });
-                fExpenses.filter(e => !e.gastoAjeno).forEach(e => { const m = getMonthObj(e.date); m.expenses += (e.amount || 0); });
+                fTickets.forEach(t => { const m = getMonthObj(t.date); m.revenue += isCortesia(t) ? 0 : (t.price || 0); m.tickets += 1; });
+                Object.entries(laborByMonth).forEach(([mk, lm]) => { const [y, mo] = mk.split('-').map(Number); const m = getMonthObj(new Date(y, mo - 1, 15)); m.labor += lm.total; m.laborPaid = (m.laborPaid || 0) + lm.paid; });
+                fExpenses.filter(e => !e.gastoAjeno && !isAvance(e)).forEach(e => { const m = getMonthObj(e.date); m.expenses += (e.amount || 0); });
                 fBizExpenses.forEach(e => { const m = getMonthObj(e.date); m.expenses += (e.amount || 0); });
 
                 Object.values(monthlyStats).forEach(m => {
@@ -689,10 +736,9 @@
 
                 // --- 3. Expense Composition ---
                 const chartExpenses = [
-                    { name: 'Comisión Lavadores', value: laborCommission },
-                    { name: 'Comisión Supervisores', value: supervisorSalesCommTotal },
-                    { name: 'Comisión Bolero', value: boleroCommTotal },
-                    { name: 'Salarios Base', value: laborSalary },
+                    { name: 'Lavadores', value: laborCommission },
+                    { name: 'Supervisores', value: supervisorLabor },
+                    { name: 'Bolero', value: boleroCommTotal },
                     { name: 'Gastos Operativos', value: operationalExp },
                     { name: 'Gastos Admin', value: adminExp }
                 ].filter(i => i.value > 0);
@@ -824,8 +870,8 @@
                 return {
                     totalRevenue, totalExpenses, netProfit, profitMarginPct, avgTicket, ticketCount: fTickets.length,
                     avgTicketsPerDay, daysInRange, avgDailyRevenue, avgMonthlyRevenue,
-                    laborCommission, laborSalary, supervisorSalesCommTotal, boleroCommTotal, totalLabor,
-                    laborCommPct, laborSalaryPct, laborSupCommPct, laborBoleroCommPct, totalLaborPct,
+                    laborCommission, supervisorLabor, boleroCommTotal, totalLabor, laborPaid, laborEstimated, avancesTotal, cortesiaCount,
+                    laborCommPct, laborSupPct, laborBoleroCommPct, totalLaborPct,
                     totalOpExpenses, totalOpExpensesPct,
                     operatingExpenses, operatingExpensesPct, extraordinaryTotal, extraordinaryPct,
                     expenseCategories, extraordinaryCategories,
@@ -834,14 +880,14 @@
                     manualExtras, manualExtrasTotal,
                     snacks,
                     employeePerformance,
-                    armorAllPerWash, totalArmorAllCost, salariedCount,
+                    armorAllPerWash, totalArmorAllCost,
                     chartFinancials, chartExpenses, chartEmpRevenue,
                     chartRevenueVsStaff, chartCommPerDay,
                     chartHourly, chartDOW, chartDailyTrends, topGastos,
                     waitStats, waitByService, motorUplift, chartWaitHourly
                 };
 
-            }, [tickets, expenses, bizExpenses, cashCounts, employees, attendance, deductions, dateFilterType, selectedMonth, selectedYear, startDate, endDate]);
+            }, [tickets, expenses, bizExpenses, cashCounts, employees, attendance, deductions, nominas, dateFilterType, selectedMonth, selectedYear, startDate, endDate]);
 
             if (!isAuthenticated) {
                 return (
@@ -973,21 +1019,21 @@
                             <KPICard
                                 title="Ingreso Bruto"
                                 value={formatPesos(processed.totalRevenue)}
-                                subtext={`${formatInt(processed.ticketCount)} vehículos en ${processed.daysInRange} días`}
+                                subtext={`${formatInt(processed.ticketCount)} vehículos en ${processed.daysInRange} días${processed.cortesiaCount ? ` · sin ${formatInt(processed.cortesiaCount)} cortesías` : ''}`}
                                 icon={DollarSign}
                                 color="blue"
                             />
                             <KPICard
                                 title="Nómina"
                                 value={formatPesos(processed.totalLabor)}
-                                subtext={`${processed.totalLaborPct.toFixed(1)}% de Ingreso`}
+                                subtext={`${processed.totalLaborPct.toFixed(1)}% de Ingreso · ${processed.laborEstimated > 0 ? (processed.laborPaid > 0 ? 'parte estimada' : 'estimada') : 'registrada'}`}
                                 icon={Users}
                                 color="orange"
                             />
                             <KPICard
                                 title="Gastos Operativos"
                                 value={formatPesos(processed.operatingExpenses)}
-                                subtext={`${processed.operatingExpensesPct.toFixed(1)}% de Ingreso`}
+                                subtext={`${processed.operatingExpensesPct.toFixed(1)}% de Ingreso${processed.avancesTotal ? ` · avances (${formatPesos(processed.avancesTotal)}) van en nómina` : ''}`}
                                 icon={ArrowDownRight}
                                 color="red"
                             />
@@ -1049,27 +1095,28 @@
                         {/* LABOR BREAKDOWN CARDS */}
                         <div className="grid grid-cols-1 md:grid-cols-5 gap-6 mb-6">
                             <div className="bg-orange-50 border border-orange-100 p-4 rounded-xl flex flex-col items-center text-center">
-                                <div className="text-xs font-bold text-orange-400 uppercase tracking-wide mb-1">Comisión Lavadores</div>
+                                <div className="text-xs font-bold text-orange-400 uppercase tracking-wide mb-1">Lavadores</div>
                                 <div className="text-2xl font-bold text-orange-700">{processed.laborCommPct.toFixed(1)}%</div>
                                 <div className="text-xs text-orange-600">{formatCurrency(processed.laborCommission)}</div>
                             </div>
 
                             <div className="bg-orange-50 border border-orange-100 p-4 rounded-xl flex flex-col items-center text-center">
-                                <div className="text-xs font-bold text-orange-400 uppercase tracking-wide mb-1">Comisión Ventas (Sup)</div>
-                                <div className="text-2xl font-bold text-orange-700">{processed.laborSupCommPct.toFixed(1)}%</div>
-                                <div className="text-xs text-orange-600">{formatCurrency(processed.supervisorSalesCommTotal)}</div>
+                                <div className="text-xs font-bold text-orange-400 uppercase tracking-wide mb-1">Supervisores (sueldo + %)</div>
+                                <div className="text-2xl font-bold text-orange-700">{processed.laborSupPct.toFixed(1)}%</div>
+                                <div className="text-xs text-orange-600">{formatCurrency(processed.supervisorLabor)}</div>
                             </div>
 
                             <div className="bg-orange-50 border border-orange-100 p-4 rounded-xl flex flex-col items-center text-center">
-                                <div className="text-xs font-bold text-orange-400 uppercase tracking-wide mb-1">Comisión Bolero</div>
+                                <div className="text-xs font-bold text-orange-400 uppercase tracking-wide mb-1">Bolero</div>
                                 <div className="text-2xl font-bold text-orange-700">{processed.laborBoleroCommPct.toFixed(1)}%</div>
                                 <div className="text-xs text-orange-600">{formatCurrency(processed.boleroCommTotal)}</div>
                             </div>
 
-                            <div className="bg-orange-50 border border-orange-100 p-4 rounded-xl flex flex-col items-center text-center">
-                                <div className="text-xs font-bold text-orange-400 uppercase tracking-wide mb-1">Salarios Base ({processed.salariedCount})</div>
-                                <div className="text-2xl font-bold text-orange-700">{processed.laborSalaryPct.toFixed(1)}%</div>
-                                <div className="text-xs text-orange-600">{formatCurrency(processed.laborSalary)}</div>
+                            <div className="bg-white border border-orange-100 p-4 rounded-xl flex flex-col items-center text-center">
+                                <div className="text-xs font-bold text-orange-400 uppercase tracking-wide mb-1">Registrado vs estimado</div>
+                                <div className="text-sm text-slate-700"><span className="inline-block w-2 h-2 rounded-full bg-emerald-500 mr-1"></span>Nómina registrada <b>{formatCurrency(processed.laborPaid)}</b></div>
+                                <div className="text-sm text-slate-700"><span className="inline-block w-2 h-2 rounded-full bg-orange-300 mr-1"></span>Estimado <b>{formatCurrency(processed.laborEstimated)}</b></div>
+                                <div className="text-[11px] text-slate-400 mt-1 leading-tight">Registrado = semanas mandadas a Caja desde el POS</div>
                             </div>
 
                             <div className="bg-orange-100 border border-orange-200 p-4 rounded-xl flex flex-col items-center text-center">
