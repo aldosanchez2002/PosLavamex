@@ -4706,7 +4706,7 @@ Firma: __________________
                         {!isSent ? (
                             <div className="bg-yellow-50 border border-yellow-300 rounded-xl p-4 flex flex-col md:flex-row md:items-center gap-3 justify-between">
                                 <div className="font-bold text-yellow-800">🟡 Semana {period} · sin mandar a Caja · {nominaRows.filter(r => r.net > 0).length} empleados · {formatCurrency(cashTotal)} neto</div>
-                                <HoldButton onComplete={doSend} disabled={sending || nominaRows.length === 0} className="md:px-6 shrink-0">
+                                <HoldButton onComplete={doSend} disabled={sending || cashTotal <= 0} className="md:px-6 shrink-0">
                                     {sending ? 'Mandando...' : 'Mantén presionado para aprobar y mandar a Caja'}
                                 </HoldButton>
                             </div>
