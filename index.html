@@ -6222,11 +6222,100 @@ Firma: __________________
             );
         };
 
+        // Historial de nóminas mandadas a Caja (colección nominas), una fila por semana
+        const AdminHistorialNomina = () => {
+            const { db } = useContext(AppContext);
+            const [weeks, setWeeks] = useState(null);
+            const [error, setError] = useState(false);
+            const [open, setOpen] = useState(null);
+            const [reload, setReload] = useState(0);
+            useEffect(() => {
+                let cancelled = false;
+                setWeeks(null); setError(false);
+                getDocs(query(collection(db, "nominas"), orderBy("start", "desc"), limit(60))).then(snap => {
+                    if (cancelled) return;
+                    if (snap.metadata.fromCache && snap.empty) { setError(true); return; }
+                    setWeeks(snap.docs.map(d => d.data({ serverTimestamps: 'estimate' })).filter(n => n.status === 'SENT'));
+                }).catch(e => { console.error('Historial nómina:', e); if (!cancelled) setError(true); });
+                return () => { cancelled = true; };
+            }, [reload]);
+            const roleLabel = (r) => r === 'SUPERVISOR' ? 'Supervisor' : r === 'BOLERO' ? 'Bolero' : 'Lavador';
+            const fmtDT = (d) => d ? d.toLocaleString('es-MX', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '—';
+
+            if (error) return <div className="max-w-xl mx-auto bg-red-50 border border-red-200 text-red-700 rounded-xl p-6 text-center font-medium space-y-3"><div>No se pudo cargar el historial. Revisa la conexión.</div><button onClick={() => setReload(r => r + 1)} className="px-4 py-2 rounded-lg bg-red-600 text-white font-bold">Reintentar</button></div>;
+            if (!weeks) return <div className="flex items-center justify-center p-12 text-gray-500 gap-2"><Loader2 className="animate-spin" size={20} /> Cargando historial...</div>;
+            if (weeks.length === 0) return <div className="max-w-xl mx-auto bg-white border rounded-xl p-6 text-center text-gray-500">Todavía no se ha mandado ninguna nómina a Caja. Aparecerán aquí cada semana.</div>;
+
+            return (
+                <div className="max-w-4xl mx-auto bg-white rounded-xl shadow-sm border overflow-hidden">
+                    <div className="p-4 bg-gray-50 border-b font-bold text-gray-700 flex items-center gap-2"><History size={18} /> Historial de nómina por semana</div>
+                    <div className="divide-y">
+                        {weeks.map(n => {
+                            const id = nominaDocId(n.start, n.end);
+                            const rows = nominaCashRows(n);
+                            const paid = rows.filter(r => nominaIsPaid(n, r.key));
+                            const total = rows.reduce((a, r) => a + r.net, 0);
+                            const paidAmt = paid.reduce((a, r) => a + r.net, 0);
+                            const sentAt = n.sentAt?.toDate ? n.sentAt.toDate() : null;
+                            const pending = rows.length - paid.length;
+                            const stale = pending > 0 && sentAt && Date.now() - sentAt.getTime() > NOMINA_CAJA_MS;
+                            const badge = pending === 0 ? ['Pagada', 'bg-green-100 text-green-700'] : stale ? [`${pending} sin entregar`, 'bg-amber-100 text-amber-800'] : [`${pending} por entregar`, 'bg-blue-100 text-blue-700'];
+                            const isOpen = open === id;
+                            return (
+                                <div key={id}>
+                                    <button onClick={() => setOpen(isOpen ? null : id)} className="w-full text-left p-4 hover:bg-gray-50 flex flex-wrap items-center gap-x-4 gap-y-1">
+                                        <div className="flex-1 min-w-[160px]">
+                                            <div className="font-black text-gray-800">Semana {formatNominaPeriod(n.start, n.end)} {n.end.slice(0, 4)}</div>
+                                            <div className="text-xs text-gray-500">Mandada {fmtDT(sentAt)}</div>
+                                        </div>
+                                        <div className="text-sm text-gray-600 w-28">{paid.length} de {rows.length} entregados</div>
+                                        <div className="text-right w-32"><div className="font-black text-gray-800">{formatCurrency(total)}</div><div className="text-xs text-gray-500">neto</div></div>
+                                        <span className={`text-xs font-bold px-2.5 py-1 rounded-full ${badge[1]}`}>{badge[0]}</span>
+                                        {isOpen ? <ChevronUp size={18} className="text-gray-400" /> : <ChevronDown size={18} className="text-gray-400" />}
+                                    </button>
+                                    {isOpen && (
+                                        <div className="px-4 pb-4">
+                                            <div className="flex justify-between items-center mb-2">
+                                                <div className="text-sm text-gray-500">Entregado {formatCurrency(paidAmt)} de {formatCurrency(total)}</div>
+                                                <button onClick={() => PdfService.generateNomina(Object.fromEntries((n.payroll || []).map(e => [e.name, e.data])), n.start, n.end)} className="px-3 py-1.5 rounded-lg border border-gray-300 bg-white text-sm font-bold text-gray-700 hover:bg-gray-50 flex items-center gap-1"><Printer size={14} /> PDF</button>
+                                            </div>
+                                            <div className="overflow-x-auto">
+                                                <table className="w-full text-sm">
+                                                    <thead className="bg-gray-50 text-gray-600"><tr><th className="p-2 text-left">Empleado</th><th className="p-2 text-left">Rol</th><th className="p-2 text-right">Bruto</th><th className="p-2 text-right">Deducciones</th><th className="p-2 text-right">Neto</th><th className="p-2 text-left">Entregado</th></tr></thead>
+                                                    <tbody>
+                                                        {rows.map(r => {
+                                                            const pay = nominaPayments(n)[r.key];
+                                                            const at = pay?.paidAt?.toDate ? pay.paidAt.toDate() : null;
+                                                            return (
+                                                                <tr key={r.key} className="border-t">
+                                                                    <td className="p-2 font-bold text-gray-800">{r.name}</td>
+                                                                    <td className="p-2 text-gray-600">{roleLabel(r.role)}</td>
+                                                                    <td className="p-2 text-right">{formatCurrency(r.gross || 0)}</td>
+                                                                    <td className="p-2 text-right text-red-600">{r.deductions ? `−${formatCurrency(r.deductions)}` : ''}</td>
+                                                                    <td className="p-2 text-right font-black">{formatCurrency(r.net)}</td>
+                                                                    <td className="p-2 whitespace-nowrap">{pay ? <span className="text-green-700 font-bold">✓ {fmtDT(at)}</span> : <span className="text-amber-700 font-bold">Pendiente</span>}</td>
+                                                                </tr>
+                                                            );
+                                                        })}
+                                                    </tbody>
+                                                </table>
+                                            </div>
+                                        </div>
+                                    )}
+                                </div>
+                            );
+                        })}
+                    </div>
+                </div>
+            );
+        };
+
         const AdminReportes = () => {
             const [subTab, setSubTab] = useState('CORTE');
             const subTabs = [
                 { id: 'CORTE', label: 'Corte' },
                 { id: 'NOMINA', label: 'Nómina' },
+                { id: 'HIST_NOMINA', label: 'Historial Nómina' },
                 { id: 'ASISTENCIA', label: 'Asistencia' },
                 { id: 'MERCANCIA', label: 'Mercancía' },
                 { id: 'GASTOS', label: 'Historial Gastos' },
@@ -6242,6 +6331,7 @@ Firma: __________________
                     </div>
                     {subTab === 'CORTE' && <AdminCorteTab />}
                     {subTab === 'NOMINA' && <AdminNomina />}
+                    {subTab === 'HIST_NOMINA' && <AdminHistorialNomina />}
                     {subTab === 'ASISTENCIA' && <AdminAsistencia />}
                     {subTab === 'MERCANCIA' && <AdminMercancia />}
                     {subTab === 'GASTOS' && <AdminHistorialGastos />}
