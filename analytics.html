@@ -503,6 +503,7 @@
                     if (nom) {
                         let wash = 0, sup = 0, bolero = 0;
                         (nom.rows || []).forEach(r => {
+                            if ((nom.unclaimed || {})[r.key]) return; // sobre no reclamado: no se pagó
                             const g = r.gross || 0;
                             if (r.role === 'SUPERVISOR') sup += g; else if (r.role === 'BOLERO') bolero += g; else wash += g;
                         });

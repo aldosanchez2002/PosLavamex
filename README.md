@@ -62,7 +62,7 @@ Users and passwords live in the Firestore collection `pos_credentials` and are m
 | `settings` | `prices`, `commissions`, `general` (exchange rate, snack price). |
 | `extras` | Extra services and their prices/commissions (one document per extra). |
 | `pos_credentials` | POS users (see above). |
-| `nominas` | One per pay week (`start_end`), created when the admin holds **Aprobar y mandar a Caja** in Nómina: each person's net and the PDF data, plus `payments` as the cashier marks envelopes **Entregado**. Payroll cash comes from the on-site safe (filled by the daily retiros), not the register, so deliveries don't change the corte. Weeks before the app recorded payroll (Feb 14 – Dec 18, 2026) have `status: 'RECONSTRUIDA'` and `estimatedBackfill: true`: estimates calculated with the Nómina rules, not payments. |
+| `nominas` | One per pay week (`start_end`), created when the admin holds **Aprobar y mandar a Caja** in Nómina: each person's net and the PDF data, plus `payments` as the cashier marks envelopes **Entregado**. Payroll cash comes from the on-site safe (filled by the daily retiros), not the register, so deliveries don't change the corte. An envelope nobody collects can be closed as **No reclamado** (`unclaimed`), from Nómina or Historial Nómina: it leaves Caja, the cash stays in the drawer, and Analytics doesn't count it as paid labor. Weeks before the app recorded payroll (Feb 14 – Dec 18, 2026) have `status: 'RECONSTRUIDA'` and `estimatedBackfill: true`: estimates calculated with the Nómina rules, not payments. |
 
 ## Making common changes
 

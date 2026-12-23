@@ -596,6 +596,9 @@
         };
         const nominaPayments = (n) => n?.payments || {};
         const nominaIsPaid = (n, key) => !!nominaPayments(n)[key];
+        // Sobre que el admin cerró como "No reclamado" (el empleado nunca vino); el efectivo se queda guardado
+        const nominaIsUnclaimed = (n, key) => !!(n?.unclaimed || {})[key];
+        const nominaIsOpen = (n, key) => !nominaIsPaid(n, key) && !nominaIsUnclaimed(n, key);
         // Filas que se entregan en Caja: solo quien tiene algo que cobrar
         const nominaCashRows = (n) => (n?.rows || []).filter(r => r.net > 0);
 
@@ -1865,7 +1868,7 @@ Firma: __________________
             // lo ya entregado y solo actualiza lo que falta por entregar.
             const sendNomina = (start, end, rows, payroll, existing) => handleDbAction(async () => {
                 const paid = nominaPayments(existing);
-                const keep = (existing?.rows || []).filter(r => paid[r.key]);
+                const keep = (existing?.rows || []).filter(r => paid[r.key] || nominaIsUnclaimed(existing, r.key));
                 const keepKeys = new Set(keep.map(r => r.key));
                 const mergedRows = [...keep, ...rows.filter(r => !keepKeys.has(r.key))];
                 const keepNames = new Set(keep.map(r => r.name));
@@ -1901,6 +1904,14 @@ Firma: __________________
                     if (prev?.expenseId) batch.update(doc(db, "expenses", prev.expenseId), { status: 'CANCELLED' });
                 }
                 await batch.commit();
+            });
+
+            // Admin: cierra (o reabre) el sobre de alguien que nunca vino por su pago
+            const setNominaUnclaimed = (n, row, closed) => handleDbAction(async () => {
+                if (nominaIsPaid(n, row.key)) { alert('Ese sobre ya se entregó.'); return; }
+                await updateDoc(doc(db, "nominas", nominaDocId(n.start, n.end)), {
+                    [`unclaimed.${row.key}`]: closed ? { amount: row.net, by: role, at: serverTimestamp() } : null
+                });
             });
 
             const addAvance = (employee, amount) => handleDbAction(async () => {
@@ -2148,7 +2159,7 @@ Firma: __________________
                 saveTicket, updateSnacks, updateQuickItem, saveBatchAttendance, addEmployee, archiveEmployee, deleteTicket, addDeduction,
                 addExpense, addAvance, addBusinessExpense, updateExpense, resolveExpense, processPayment, processCardPayment, processMultiPayment, addCashCount, addCashDrop, addCashIn,
                 updateEmployee, addAdminSnack, approveAdminSnack, deleteAdminSnack, addCortesia, approveCortesia, rejectCortesia,
-                getOpeningCash, sendNomina, withdrawNomina, setNominaPayment,
+                getOpeningCash, sendNomina, withdrawNomina, setNominaPayment, setNominaUnclaimed,
                 db, isSubmitting
             };
 
@@ -2920,8 +2931,8 @@ Firma: __________________
             const recentNominas = cajaNominas
                 .filter(n => n.status === 'SENT' && n.sentAt?.toDate && Date.now() - n.sentAt.toDate().getTime() <= NOMINA_CAJA_MS)
                 .sort((a, b) => b.start.localeCompare(a.start));
-            const pendingNominas = recentNominas.filter(n => nominaCashRows(n).some(r => !nominaIsPaid(n, r.key)));
-            const pendingEnvelopes = pendingNominas.reduce((a, n) => a + nominaCashRows(n).filter(r => !nominaIsPaid(n, r.key)).length, 0);
+            const pendingNominas = recentNominas.filter(n => nominaCashRows(n).some(r => nominaIsOpen(n, r.key)));
+            const pendingEnvelopes = pendingNominas.reduce((a, n) => a + nominaCashRows(n).filter(r => nominaIsOpen(n, r.key)).length, 0);
             const toggleNominaRow = async (n, r) => {
                 const paid = nominaIsPaid(n, r.key);
                 if (paid && !confirm(`¿Deshacer la entrega a ${r.name}?`)) return;
@@ -3651,7 +3662,7 @@ Firma: __________________
                                                 </div>
                                             </div>
                                             <div className="p-3 space-y-1.5 overflow-y-auto">
-                                                {nominaCashRows(n).map(r => {
+                                                {nominaCashRows(n).filter(r => !nominaIsUnclaimed(n, r.key)).map(r => {
                                                     const paid = nominaIsPaid(n, r.key);
                                                     return (
                                                         <div key={r.key} className={`flex items-center gap-3 px-3 py-2.5 rounded-lg ${paid ? 'bg-green-50' : 'bg-gray-50'}`}>
@@ -4454,7 +4465,7 @@ Firma: __________________
         };
 
         const AdminNomina = () => {
-            const { employees, history, deductions, commissions, extrasList, db, tickets, sendNomina, withdrawNomina } = useContext(AppContext);
+            const { employees, history, deductions, commissions, extrasList, db, tickets, sendNomina, withdrawNomina, setNominaUnclaimed } = useContext(AppContext);
             const [startDate, setStartDate] = useState(() => getNominaDefaultPeriod().start);
             const [endDate, setEndDate] = useState(() => getNominaDefaultPeriod().end);
             const [attendanceData, setAttendanceData] = useState([]);
@@ -4660,7 +4671,8 @@ Firma: __________________
             const isSent = sentNomina?.status === 'SENT';
             const sentRows = nominaCashRows(sentNomina);
             const sentPaid = sentRows.filter(r => nominaIsPaid(sentNomina, r.key));
-            const sentPending = sentRows.filter(r => !nominaIsPaid(sentNomina, r.key));
+            const sentPending = sentRows.filter(r => nominaIsOpen(sentNomina, r.key));
+            const sentUnclaimed = sentRows.filter(r => nominaIsUnclaimed(sentNomina, r.key));
             const sentAt = sentNomina?.sentAt?.toDate ? sentNomina.sentAt.toDate() : null;
             const sentStale = isSent && sentAt && Date.now() - sentAt.getTime() > NOMINA_CAJA_MS && sentPending.length > 0;
             const curByKey = Object.fromEntries(nominaRows.map(r => [r.key, r]));
@@ -4668,8 +4680,8 @@ Firma: __________________
             const round2 = (x) => Math.round((x || 0) * 100);
             // ¿Cambió algo de lo que falta por entregar desde que se mandó?
             const unpaidChanged = isSent && (
-                nominaRows.some(r => !nominaIsPaid(sentNomina, r.key) && (!sentByKey[r.key] ? r.net > 0 : round2(sentByKey[r.key].net) !== round2(r.net))) ||
-                (sentNomina?.rows || []).some(r => !nominaIsPaid(sentNomina, r.key) && r.net > 0 && !curByKey[r.key]));
+                nominaRows.some(r => nominaIsOpen(sentNomina, r.key) && (!sentByKey[r.key] ? r.net > 0 : round2(sentByKey[r.key].net) !== round2(r.net))) ||
+                (sentNomina?.rows || []).some(r => nominaIsOpen(sentNomina, r.key) && r.net > 0 && !curByKey[r.key]));
             // Ya entregados cuyo monto cambió después (se paga la diferencia la próxima semana)
             const paidChanged = isSent ? sentPaid.filter(r => round2(curByKey[r.key]?.net) !== round2(r.net)) : [];
             const cashTotal = nominaRows.filter(r => r.net > 0).reduce((a, r) => a + r.net, 0);
@@ -4717,14 +4729,33 @@ Firma: __________________
                             <div className="bg-green-50 border-2 border-green-600 rounded-xl p-4 space-y-3">
                                 <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
                                     <div>
-                                        <div className="font-black text-green-700">{sentPending.length === 0 ? '✓ Pagada' : '✓ Enviada a Caja'} · semana {period}</div>
+                                        <div className="font-black text-green-700">{sentPending.length === 0 ? '✓ Pagada' : '✓ Enviada a Caja'} · semana {period}{sentUnclaimed.length ? ` · ${sentUnclaimed.length} no reclamado` : ''}</div>
                                         <div className="text-sm text-gray-600">{sentAt ? sentAt.toLocaleString('es-MX', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : ''} · {sentPaid.length} de {sentRows.length} entregados · {formatCurrency(sentPaid.reduce((a, r) => a + r.net, 0))} de {formatCurrency(sentRows.reduce((a, r) => a + r.net, 0))}</div>
                                     </div>
                                     {sentPaid.length === 0 && <button onClick={() => withdrawNomina(sentNomina)} className="px-4 py-2 rounded-lg border border-gray-300 bg-white text-sm font-bold text-gray-600 hover:bg-gray-50 self-start md:self-auto">Retirar de Caja</button>}
                                 </div>
                                 {sentStale && (
-                                    <div className="bg-amber-50 border border-amber-300 rounded-lg p-3 text-sm text-amber-800">
-                                        <b>Sin entregar</b> (ya no aparecen en Caja): {sentPending.map(r => `${r.name} ${formatCurrency(r.net)}`).join(' · ')}
+                                    <div className="bg-amber-50 border border-amber-300 rounded-lg p-3 text-sm text-amber-800 space-y-2">
+                                        <div><b>Sin entregar</b> (ya no aparecen en Caja). Si alguien nunca vino, márcalo como no reclamado:</div>
+                                        <div className="flex flex-wrap gap-2">
+                                            {sentPending.map(r => (
+                                                <span key={r.key} className="inline-flex items-center gap-2 bg-white border border-amber-200 rounded-lg pl-2 pr-1 py-1">
+                                                    <span className="font-bold">{r.name} {formatCurrency(r.net)}</span>
+                                                    <button onClick={() => { if (confirm(`¿Marcar el sobre de ${r.name} (${formatCurrency(r.net)}) como no reclamado? El efectivo se queda guardado.`)) setNominaUnclaimed(sentNomina, r, true); }} className="px-2 py-0.5 rounded bg-amber-600 text-white text-xs font-bold hover:bg-amber-700">No reclamado</button>
+                                                </span>
+                                            ))}
+                                        </div>
+                                    </div>
+                                )}
+                                {sentUnclaimed.length > 0 && (
+                                    <div className="bg-gray-50 border border-gray-200 rounded-lg p-3 text-sm text-gray-700 flex flex-wrap gap-2 items-center">
+                                        <b>No reclamado:</b>
+                                        {sentUnclaimed.map(r => (
+                                            <span key={r.key} className="inline-flex items-center gap-2 bg-white border rounded-lg pl-2 pr-1 py-1">
+                                                {r.name} {formatCurrency(r.net)}
+                                                <button onClick={() => { if (confirm(`¿Reabrir el sobre de ${r.name}?`)) setNominaUnclaimed(sentNomina, r, false); }} className="px-2 py-0.5 rounded border text-xs font-bold text-gray-600 hover:bg-gray-100">Deshacer</button>
+                                            </span>
+                                        ))}
                                     </div>
                                 )}
                                 {paidChanged.length > 0 && (
@@ -6213,7 +6244,7 @@ Firma: __________________
 
         // Historial de nóminas mandadas a Caja (colección nominas), una fila por semana
         const AdminHistorialNomina = () => {
-            const { db } = useContext(AppContext);
+            const { db, setNominaUnclaimed } = useContext(AppContext);
             const [weeks, setWeeks] = useState(null);
             const [error, setError] = useState(false);
             const [open, setOpen] = useState(null);
@@ -6226,6 +6257,7 @@ Firma: __________________
                     if (snap.metadata.fromCache && snap.empty) { setError(true); return; }
                     setWeeks(snap.docs.map(d => d.data({ serverTimestamps: 'estimate' })).filter(n => n.status === 'SENT' || n.status === 'RECONSTRUIDA'));
                 }).catch(e => { console.error('Historial nómina:', e); if (!cancelled) setError(true); });
+
                 return () => { cancelled = true; };
             }, [reload]);
             const roleLabel = (r) => r === 'SUPERVISOR' ? 'Supervisor' : r === 'BOLERO' ? 'Bolero' : 'Lavador';
@@ -6246,11 +6278,12 @@ Firma: __________________
                             const total = rows.reduce((a, r) => a + r.net, 0);
                             const paidAmt = paid.reduce((a, r) => a + r.net, 0);
                             const sentAt = n.sentAt?.toDate ? n.sentAt.toDate() : null;
-                            const pending = rows.length - paid.length;
+                            const unclaimed = rows.filter(r => nominaIsUnclaimed(n, r.key));
+                            const pending = rows.length - paid.length - unclaimed.length;
                             const stale = pending > 0 && sentAt && Date.now() - sentAt.getTime() > NOMINA_CAJA_MS;
                             // Semanas anteriores a la app: registro estimado (reconstruido), no un pago registrado
                             const est = n.estimatedBackfill === true || n.status === 'RECONSTRUIDA';
-                            const badge = est ? ['Estimado (reconstruido)', 'bg-gray-100 text-gray-600'] : pending === 0 ? ['Pagada', 'bg-green-100 text-green-700'] : stale ? [`${pending} sin entregar`, 'bg-amber-100 text-amber-800'] : [`${pending} por entregar`, 'bg-blue-100 text-blue-700'];
+                            const badge = est ? ['Estimado (reconstruido)', 'bg-gray-100 text-gray-600'] : pending === 0 ? [unclaimed.length ? `Cerrada · ${unclaimed.length} no reclamado` : 'Pagada', 'bg-green-100 text-green-700'] : stale ? [`${pending} sin entregar`, 'bg-amber-100 text-amber-800'] : [`${pending} por entregar`, 'bg-blue-100 text-blue-700'];
                             const isOpen = open === id;
                             return (
                                 <div key={id}>
@@ -6284,7 +6317,13 @@ Firma: __________________
                                                                     <td className="p-2 text-right">{formatCurrency(r.gross || 0)}</td>
                                                                     <td className="p-2 text-right text-red-600">{r.deductions ? `−${formatCurrency(r.deductions)}` : ''}</td>
                                                                     <td className="p-2 text-right font-black">{formatCurrency(r.net)}</td>
-                                                                    <td className="p-2 whitespace-nowrap">{est ? <span className="text-gray-400">—</span> : pay ? <span className="text-green-700 font-bold">✓ {fmtDT(at)}</span> : <span className="text-amber-700 font-bold">Pendiente</span>}</td>
+                                                                    <td className="p-2 whitespace-nowrap">{est ? <span className="text-gray-400">—</span> : pay ? <span className="text-green-700 font-bold">✓ {fmtDT(at)}</span> : nominaIsUnclaimed(n, r.key) ? (
+                                                                        <span className="inline-flex items-center gap-2"><span className="text-gray-500 font-bold">No reclamado {fmtDT(n.unclaimed[r.key]?.at?.toDate ? n.unclaimed[r.key].at.toDate() : null)}</span>
+                                                                            <button onClick={async () => { if (confirm(`¿Reabrir el sobre de ${r.name}?`)) { await setNominaUnclaimed(n, r, false); setReload(x => x + 1); } }} className="px-2 py-0.5 rounded border text-xs font-bold text-gray-600 hover:bg-gray-100">Deshacer</button></span>
+                                                                    ) : (
+                                                                        <span className="inline-flex items-center gap-2"><span className="text-amber-700 font-bold">Pendiente</span>
+                                                                            <button onClick={async () => { if (confirm(`¿Marcar el sobre de ${r.name} (${formatCurrency(r.net)}) como no reclamado? El efectivo se queda guardado.`)) { await setNominaUnclaimed(n, r, true); setReload(x => x + 1); } }} className="px-2 py-0.5 rounded bg-amber-600 text-white text-xs font-bold hover:bg-amber-700">No reclamado</button></span>
+                                                                    )}</td>
                                                                 </tr>
                                                             );
                                                         })}
