@@ -4675,15 +4675,6 @@ Firma: __________________
             const sentUnclaimed = sentRows.filter(r => nominaIsUnclaimed(sentNomina, r.key));
             const sentAt = sentNomina?.sentAt?.toDate ? sentNomina.sentAt.toDate() : null;
             const sentStale = isSent && sentAt && Date.now() - sentAt.getTime() > NOMINA_CAJA_MS && sentPending.length > 0;
-            const curByKey = Object.fromEntries(nominaRows.map(r => [r.key, r]));
-            const sentByKey = Object.fromEntries((sentNomina?.rows || []).map(r => [r.key, r]));
-            const round2 = (x) => Math.round((x || 0) * 100);
-            // ¿Cambió algo de lo que falta por entregar desde que se mandó?
-            const unpaidChanged = isSent && (
-                nominaRows.some(r => nominaIsOpen(sentNomina, r.key) && (!sentByKey[r.key] ? r.net > 0 : round2(sentByKey[r.key].net) !== round2(r.net))) ||
-                (sentNomina?.rows || []).some(r => nominaIsOpen(sentNomina, r.key) && r.net > 0 && !curByKey[r.key]));
-            // Ya entregados cuyo monto cambió después (se paga la diferencia la próxima semana)
-            const paidChanged = isSent ? sentPaid.filter(r => round2(curByKey[r.key]?.net) !== round2(r.net)) : [];
             const cashTotal = nominaRows.filter(r => r.net > 0).reduce((a, r) => a + r.net, 0);
             const period = formatNominaPeriod(startDate, endDate);
             const doSend = async () => {
@@ -4758,14 +4749,9 @@ Firma: __________________
                                         ))}
                                     </div>
                                 )}
-                                {paidChanged.length > 0 && (
-                                    <div className="bg-amber-50 border border-amber-300 rounded-lg p-3 text-sm text-amber-800">
-                                        <b>Cambió después de pagarse:</b> {paidChanged.map(r => `${r.name}: se entregó ${formatCurrency(r.net)}, ahora ${formatCurrency(curByKey[r.key]?.net || 0)}`).join(' · ')}
-                                    </div>
-                                )}
-                                {(unpaidChanged || sentStale) && (
+                                {sentStale && (
                                     <HoldButton onComplete={doSend} disabled={sending} className="w-full">
-                                        {sending ? 'Mandando...' : unpaidChanged ? 'La nómina cambió · mantén presionado para actualizar y mandar a Caja' : 'Mantén presionado para mandar de nuevo a Caja'}
+                                        {sending ? 'Mandando...' : 'Mantén presionado para mandar de nuevo a Caja'}
                                     </HoldButton>
                                 )}
                             </div>
