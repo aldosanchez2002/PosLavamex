@@ -1872,7 +1872,7 @@ Firma: __________________
                 const mergedPayroll = [...(existing?.payroll || []).filter(e => keepNames.has(e.name)), ...payroll.filter(e => !keepNames.has(e.name))];
                 // JSON ida y vuelta: Firestore no acepta campos undefined
                 const data = JSON.parse(JSON.stringify({
-                    start, end, status: 'SENT', sentBy: role, rows: mergedRows, payroll: mergedPayroll,
+                    start, end, status: 'SENT', estimatedBackfill: false, sentBy: role, rows: mergedRows, payroll: mergedPayroll,
                     totalNet: Math.round(mergedRows.reduce((a, r) => a + Math.max(0, r.net), 0) * 100) / 100,
                 }));
                 // merge: conserva "payments" (lo ya entregado)
@@ -4703,6 +4703,9 @@ Firma: __________________
 
                     {/* Mandar a Caja */}
                     <div className="mb-6 space-y-3">
+                        {sentNomina?.status === 'RECONSTRUIDA' && (
+                            <div className="bg-gray-50 border border-gray-200 rounded-xl p-3 text-sm text-gray-600">Esta semana tiene un registro <b>estimado (reconstruido)</b> en el historial. No es un pago registrado; si la mandas a Caja, la reemplaza.</div>
+                        )}
                         {!isSent ? (
                             <div className="bg-yellow-50 border border-yellow-300 rounded-xl p-4 flex flex-col md:flex-row md:items-center gap-3 justify-between">
                                 <div className="font-bold text-yellow-800">🟡 Semana {period} · sin mandar a Caja · {nominaRows.filter(r => r.net > 0).length} empleados · {formatCurrency(cashTotal)} neto</div>
@@ -6218,10 +6221,10 @@ Firma: __________________
             useEffect(() => {
                 let cancelled = false;
                 setWeeks(null); setError(false);
-                getDocs(query(collection(db, "nominas"), orderBy("start", "desc"), limit(60))).then(snap => {
+                getDocs(query(collection(db, "nominas"), orderBy("start", "desc"), limit(120))).then(snap => {
                     if (cancelled) return;
                     if (snap.metadata.fromCache && snap.empty) { setError(true); return; }
-                    setWeeks(snap.docs.map(d => d.data({ serverTimestamps: 'estimate' })).filter(n => n.status === 'SENT'));
+                    setWeeks(snap.docs.map(d => d.data({ serverTimestamps: 'estimate' })).filter(n => n.status === 'SENT' || n.status === 'RECONSTRUIDA'));
                 }).catch(e => { console.error('Historial nómina:', e); if (!cancelled) setError(true); });
                 return () => { cancelled = true; };
             }, [reload]);
@@ -6245,16 +6248,18 @@ Firma: __________________
                             const sentAt = n.sentAt?.toDate ? n.sentAt.toDate() : null;
                             const pending = rows.length - paid.length;
                             const stale = pending > 0 && sentAt && Date.now() - sentAt.getTime() > NOMINA_CAJA_MS;
-                            const badge = pending === 0 ? ['Pagada', 'bg-green-100 text-green-700'] : stale ? [`${pending} sin entregar`, 'bg-amber-100 text-amber-800'] : [`${pending} por entregar`, 'bg-blue-100 text-blue-700'];
+                            // Semanas anteriores a la app: registro estimado (reconstruido), no un pago registrado
+                            const est = n.estimatedBackfill === true || n.status === 'RECONSTRUIDA';
+                            const badge = est ? ['Estimado (reconstruido)', 'bg-gray-100 text-gray-600'] : pending === 0 ? ['Pagada', 'bg-green-100 text-green-700'] : stale ? [`${pending} sin entregar`, 'bg-amber-100 text-amber-800'] : [`${pending} por entregar`, 'bg-blue-100 text-blue-700'];
                             const isOpen = open === id;
                             return (
                                 <div key={id}>
                                     <button onClick={() => setOpen(isOpen ? null : id)} className="w-full text-left p-4 hover:bg-gray-50 flex flex-wrap items-center gap-x-4 gap-y-1">
                                         <div className="flex-1 min-w-[160px]">
                                             <div className="font-black text-gray-800">Semana {formatNominaPeriod(n.start, n.end)} {n.end.slice(0, 4)}</div>
-                                            <div className="text-xs text-gray-500">Mandada {fmtDT(sentAt)}</div>
+                                            <div className="text-xs text-gray-500">{est ? 'Calculada con las reglas de Nómina, no es un pago registrado' : `Mandada ${fmtDT(sentAt)}`}</div>
                                         </div>
-                                        <div className="text-sm text-gray-600 w-28">{paid.length} de {rows.length} entregados</div>
+                                        <div className="text-sm text-gray-600 w-28">{est ? `${rows.length} personas` : `${paid.length} de ${rows.length} entregados`}</div>
                                         <div className="text-right w-32"><div className="font-black text-gray-800">{formatCurrency(total)}</div><div className="text-xs text-gray-500">neto</div></div>
                                         <span className={`text-xs font-bold px-2.5 py-1 rounded-full ${badge[1]}`}>{badge[0]}</span>
                                         {isOpen ? <ChevronUp size={18} className="text-gray-400" /> : <ChevronDown size={18} className="text-gray-400" />}
@@ -6262,7 +6267,7 @@ Firma: __________________
                                     {isOpen && (
                                         <div className="px-4 pb-4">
                                             <div className="flex justify-between items-center mb-2">
-                                                <div className="text-sm text-gray-500">Entregado {formatCurrency(paidAmt)} de {formatCurrency(total)}</div>
+                                                <div className="text-sm text-gray-500">{est ? 'Estimado: calculado con la asistencia, los tickets y la configuración actual de empleados.' : `Entregado ${formatCurrency(paidAmt)} de ${formatCurrency(total)}`}</div>
                                                 <button onClick={() => PdfService.generateNomina(Object.fromEntries((n.payroll || []).map(e => [e.name, e.data])), n.start, n.end)} className="px-3 py-1.5 rounded-lg border border-gray-300 bg-white text-sm font-bold text-gray-700 hover:bg-gray-50 flex items-center gap-1"><Printer size={14} /> PDF</button>
                                             </div>
                                             <div className="overflow-x-auto">
@@ -6279,7 +6284,7 @@ Firma: __________________
                                                                     <td className="p-2 text-right">{formatCurrency(r.gross || 0)}</td>
                                                                     <td className="p-2 text-right text-red-600">{r.deductions ? `−${formatCurrency(r.deductions)}` : ''}</td>
                                                                     <td className="p-2 text-right font-black">{formatCurrency(r.net)}</td>
-                                                                    <td className="p-2 whitespace-nowrap">{pay ? <span className="text-green-700 font-bold">✓ {fmtDT(at)}</span> : <span className="text-amber-700 font-bold">Pendiente</span>}</td>
+                                                                    <td className="p-2 whitespace-nowrap">{est ? <span className="text-gray-400">—</span> : pay ? <span className="text-green-700 font-bold">✓ {fmtDT(at)}</span> : <span className="text-amber-700 font-bold">Pendiente</span>}</td>
                                                                 </tr>
                                                             );
                                                         })}
