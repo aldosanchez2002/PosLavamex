@@ -6026,8 +6026,6 @@ Firma: __________________
             const [cntMxn, setCntMxn] = useState('');
             const [cntUsd, setCntUsd] = useState('');
             const [note, setNote] = useState('');
-            const [leftMxn, setLeftMxn] = useState('');
-            const [leftUsd, setLeftUsd] = useState('');
             const [saving, setSaving] = useState(false);
 
             useEffect(() => {
@@ -6081,20 +6079,18 @@ Firma: __________________
             const initial = !last;
             const retirosMxn = Math.round(drops.reduce((a, d) => a + (d.amountMxn || 0), 0) * 100) / 100;
             const retirosUsd = Math.round(drops.reduce((a, d) => a + (d.amountUsd || 0), 0) * 100) / 100;
-            // Lo que se dejó en la caja fuerte en la última recolección + retiros − nómina
-            const prevLeftMxn = last?.leftMxn || 0, prevLeftUsd = last?.leftUsd || 0;
-            const expectedMxn = Math.round((prevLeftMxn + retirosMxn - nominaMxn) * 100) / 100;
-            const expectedUsd = Math.round((prevLeftUsd + retirosUsd) * 100) / 100;
+            // Cada recolección se lleva todo: debería haber = retiros sin recoger − nómina entregada desde entonces
+            const expectedMxn = Math.round((retirosMxn - nominaMxn) * 100) / 100;
+            const expectedUsd = retirosUsd;
             const fmtUsd = (n) => `US$${(n || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
             const fmtDT = (d) => d.toLocaleString('es-MX', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
             const diffMxn = (parseFloat(cntMxn) || 0) - expectedMxn;
             const diffUsd = (parseFloat(cntUsd) || 0) - expectedUsd;
 
-            const openPickup = () => { setCntMxn(initial ? '' : String(Math.max(0, expectedMxn))); setCntUsd(initial ? '' : String(expectedUsd)); setNote(''); setLeftMxn(''); setLeftUsd(''); setShowPickup(true); };
+            const openPickup = () => { setCntMxn(initial ? '' : String(Math.max(0, expectedMxn))); setCntUsd(initial ? '' : String(expectedUsd)); setNote(''); setShowPickup(true); };
             const savePickup = () => handleDbAction(async () => {
                 if (saving) return;
                 if (cntMxn === '' && cntUsd === '') return alert('Escribe cuánto efectivo guardado se contó.');
-                if ((parseFloat(leftMxn) || 0) > (parseFloat(cntMxn) || 0) || (parseFloat(leftUsd) || 0) > (parseFloat(cntUsd) || 0)) return alert('Lo que se deja no puede ser más de lo contado.');
                 setSaving(true);
                 try {
                     const pickupRef = doc(collection(db, "cash_pickups"));
@@ -6104,9 +6100,6 @@ Firma: __________________
                         countedMxn: parseFloat(cntMxn) || 0, countedUsd: parseFloat(cntUsd) || 0,
                         expectedMxn: initial ? null : expectedMxn, expectedUsd: initial ? null : expectedUsd,
                         retirosMxn, retirosUsd, retiroCount: ids.length, retiroIds: ids, nominaMxn,
-                        prevLeftMxn, prevLeftUsd,
-                        leftMxn: parseFloat(leftMxn) || 0, leftUsd: parseFloat(leftUsd) || 0,
-                        takenMxn: (parseFloat(cntMxn) || 0) - (parseFloat(leftMxn) || 0), takenUsd: (parseFloat(cntUsd) || 0) - (parseFloat(leftUsd) || 0),
                     };
                     // Lotes de 400 (Firestore permite 500 escrituras por lote)
                     for (let i = 0; i < Math.max(ids.length, 1); i += 400) {
@@ -6145,11 +6138,10 @@ Firma: __________________
                             </div>
                         ) : (
                             <div className="text-sm text-gray-700 border-t pt-3 space-y-1">
-                                {(prevLeftMxn > 0 || prevLeftUsd > 0) && <div className="flex justify-between"><span>Se dejó en la última recolección</span><span className="font-bold">{formatCurrency(prevLeftMxn)} · {fmtUsd(prevLeftUsd)}</span></div>}
-                                <div className="flex justify-between"><span>{prevLeftMxn > 0 || prevLeftUsd > 0 ? '+ ' : ''}Retiros sin recoger ({drops.length})</span><span className="font-bold">{formatCurrency(retirosMxn)} · {fmtUsd(retirosUsd)}</span></div>
+                                <div className="flex justify-between"><span>Retiros sin recoger ({drops.length})</span><span className="font-bold">{formatCurrency(retirosMxn)} · {fmtUsd(retirosUsd)}</span></div>
                                 <div className="flex justify-between"><span>− Nómina entregada {nominaItems.length ? `(${nominaItems.map(n => n.label).join(', ')})` : ''}</span><span className="font-bold text-red-600">−{formatCurrency(nominaMxn)}</span></div>
                                 <div className="flex justify-between border-t pt-1"><span className="font-bold">= Debería haber</span><span className="font-black">{formatCurrency(expectedMxn)} · {fmtUsd(expectedUsd)}</span></div>
-                                <div className="text-xs text-gray-500 pt-1">Última recolección: {fmtDT(last.timestamp)} · contado {formatCurrency(last.countedMxn)} · {fmtUsd(last.countedUsd)}{last.leftMxn || last.leftUsd ? ` · se dejó ${formatCurrency(last.leftMxn || 0)} · ${fmtUsd(last.leftUsd || 0)}` : ''}</div>
+                                <div className="text-xs text-gray-500 pt-1">Última recolección: {fmtDT(last.timestamp)} · contado {formatCurrency(last.countedMxn)} · {fmtUsd(last.countedUsd)}</div>
                             </div>
                         )}
                     </div>
@@ -6172,7 +6164,7 @@ Firma: __________________
                         <div className="bg-white rounded-xl shadow-sm border overflow-hidden">
                             <div className="p-3 bg-gray-50 border-b font-bold text-gray-700">Recolecciones</div>
                             <table className="w-full text-sm">
-                                <thead className="bg-gray-50 text-gray-600"><tr><th className="p-2 text-left">Fecha</th><th className="p-2 text-right">Retiros</th><th className="p-2 text-right">Debía haber</th><th className="p-2 text-right">Contado</th><th className="p-2 text-right">Diferencia</th><th className="p-2 text-right">Se llevó</th></tr></thead>
+                                <thead className="bg-gray-50 text-gray-600"><tr><th className="p-2 text-left">Fecha</th><th className="p-2 text-right">Retiros</th><th className="p-2 text-right">Debía haber</th><th className="p-2 text-right">Contado</th><th className="p-2 text-right">Diferencia</th></tr></thead>
                                 <tbody>
                                     {pickups.map(pk => {
                                         const dm = pk.expectedMxn == null ? null : Math.round(((pk.countedMxn || 0) - pk.expectedMxn) * 100) / 100;
@@ -6183,7 +6175,6 @@ Firma: __________________
                                                 <td className="p-2 text-right">{pk.expectedMxn == null ? <span className="text-gray-400">inicial</span> : formatCurrency(pk.expectedMxn)}</td>
                                                 <td className="p-2 text-right font-bold">{formatCurrency(pk.countedMxn || 0)}{pk.countedUsd ? <div className="text-xs font-normal text-gray-500">{fmtUsd(pk.countedUsd)}</div> : null}</td>
                                                 <td className={`p-2 text-right font-bold ${dm == null ? 'text-gray-400' : Math.abs(dm) < 1 ? 'text-green-600' : 'text-red-600'}`}>{dm == null ? '—' : `${dm > 0 ? '+' : ''}${formatCurrency(dm)}`}</td>
-                                                <td className="p-2 text-right">{formatCurrency(pk.takenMxn ?? pk.countedMxn ?? 0)}{(pk.leftMxn || pk.leftUsd) ? <div className="text-xs text-gray-500">dejó {formatCurrency(pk.leftMxn || 0)}</div> : null}</td>
                                             </tr>
                                         );
                                     })}
@@ -6200,7 +6191,7 @@ Firma: __________________
                             </div>
                         }>
                             <div className="space-y-3">
-                                <p className="text-sm text-gray-600">Cuenta el efectivo guardado. Se marcarán como recogidos los {drops.length} retiros pendientes.</p>
+                                <p className="text-sm text-gray-600">Cuenta el efectivo guardado. {drops.length === 1 ? 'Se marcará como recogido el retiro pendiente.' : `Se marcarán como recogidos los ${drops.length} retiros pendientes.`}</p>
                                 {!initial && <div className="text-sm bg-gray-50 rounded-lg p-2">Debería haber <b>{formatCurrency(expectedMxn)}</b> · <b>{fmtUsd(expectedUsd)}</b></div>}
                                 <div><label className="block text-sm font-bold text-gray-600 mb-1">Contado (MXN)</label><input type="number" value={cntMxn} onChange={e => setCntMxn(e.target.value)} className="w-full border p-3 rounded-lg text-lg font-bold" placeholder="0.00" /></div>
                                 <div><label className="block text-sm font-bold text-gray-600 mb-1">Contado (USD)</label><input type="number" value={cntUsd} onChange={e => setCntUsd(e.target.value)} className="w-full border p-3 rounded-lg text-lg font-bold" placeholder="0.00" /></div>
@@ -6209,11 +6200,6 @@ Firma: __________________
                                         Diferencia: {diffMxn > 0 ? '+' : ''}{formatCurrency(diffMxn)} · {diffUsd > 0 ? '+' : ''}{fmtUsd(diffUsd)}
                                     </div>
                                 )}
-                                <div className="grid grid-cols-2 gap-2">
-                                    <div><label className="block text-xs font-bold text-gray-600 mb-1">Se deja guardado (MXN)</label><input type="number" value={leftMxn} onChange={e => setLeftMxn(e.target.value)} className="w-full border p-2.5 rounded-lg" placeholder="0" /></div>
-                                    <div><label className="block text-xs font-bold text-gray-600 mb-1">Se deja (USD)</label><input type="number" value={leftUsd} onChange={e => setLeftUsd(e.target.value)} className="w-full border p-2.5 rounded-lg" placeholder="0" /></div>
-                                </div>
-                                <div className="text-sm text-gray-600">Se lleva: <b>{formatCurrency((parseFloat(cntMxn) || 0) - (parseFloat(leftMxn) || 0))}</b> · <b>{fmtUsd((parseFloat(cntUsd) || 0) - (parseFloat(leftUsd) || 0))}</b></div>
                                 <div><label className="block text-sm font-bold text-gray-600 mb-1">Nota (opcional)</label><input value={note} onChange={e => setNote(e.target.value)} className="w-full border p-3 rounded-lg" placeholder="Ej. faltaron $200" /></div>
                             </div>
                         </Modal>
