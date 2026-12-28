@@ -606,6 +606,13 @@
         const nominaIsUnclaimed = (n, key) => !!(n?.unclaimed || {})[key];
         const nominaIsOpen = (n, key) => !nominaIsPaid(n, key) && !nominaIsUnclaimed(n, key);
         // Filas que se entregan en Caja: solo quien tiene algo que cobrar
+        // Hora en Ciudad Juárez (America/Denver en navegadores sin la zona nueva)
+        const juarezHour = (d = new Date()) => {
+            for (const timeZone of ['America/Ciudad_Juarez', 'America/Denver']) {
+                try { return parseInt(new Intl.DateTimeFormat('en-US', { timeZone, hour: 'numeric', hourCycle: 'h23' }).format(d), 10); } catch (e) { }
+            }
+            return d.getHours();
+        };
         const nominaCashRows = (n) => (n?.rows || []).filter(r => r.net > 0);
 
         // Counts non-Tuesday days in [startStr, endStr] inclusive.
@@ -2982,7 +2989,7 @@ Firma: __________________
                 const unsub = onSnapshot(query(collection(db, "nominas"), where("sentAt", ">=", since)), (snap) => {
                     setCajaNominas(snap.docs.map(d => d.data({ serverTimestamps: 'estimate' })));
                 });
-                const timer = setInterval(() => setNominaClock(c => c + 1), 10 * 60 * 1000); // la ventana de 2 días avanza sola
+                const timer = setInterval(() => setNominaClock(c => c + 1), 60 * 1000); // la ventana de 2 días y el letrero de las 9 am avanzan solos
                 return () => { unsub(); clearInterval(timer); };
             }, []);
             const recentNominas = cajaNominas
@@ -3312,7 +3319,8 @@ Firma: __________________
                             ¡CAJA BLOQUEADA! REALIZA EL CORTE / ARQUEO INICIAL DEL DÍA PARA PODER COBRAR.
                         </div>
                     )}
-                    {pendingNominas.length > 0 && (
+                    {/* El letrero verde solo sale antes de las 9 am (hora de Juárez); el botón Nómina sigue todo el día */}
+                    {pendingNominas.length > 0 && juarezHour() < 9 && (
                         <div className="bg-green-600 text-white px-3 py-2.5 font-bold text-center text-sm md:text-base shadow-md flex flex-wrap items-center justify-center gap-x-4 gap-y-2 shrink-0">
                             <span>💵 NÓMINA POR PAGAR · {pendingNominas.map(n => formatNominaPeriod(n.start, n.end)).join(', ').toUpperCase()} · {pendingEnvelopes} {pendingEnvelopes === 1 ? 'EMPLEADO' : 'EMPLEADOS'}</span>
                             <button onClick={() => setShowNomina(true)} className="bg-white text-green-700 px-4 py-1 rounded-lg text-sm font-black hover:bg-green-50">Abrir</button>
@@ -3332,8 +3340,9 @@ Firma: __________________
                                     <button onClick={() => setShowCorte(true)} className="flex items-center gap-1.5 bg-slate-800 hover:bg-slate-700 active:bg-slate-900 text-white text-sm font-bold px-3 py-1.5 rounded-lg transition-colors shadow-sm">
                                         <ClipboardList className="w-4 h-4" /> Corte
                                     </button>
-                                    <button onClick={() => setShowActions(v => !v)} title={showActions ? 'Ocultar acciones' : 'Mostrar acciones'} className="flex items-center justify-center w-8 h-8 rounded-lg border border-gray-300 bg-white hover:bg-gray-100 active:bg-gray-200 text-gray-500 transition-colors shadow-sm">
+                                    <button onClick={() => setShowActions(v => !v)} title={showActions ? 'Ocultar acciones' : 'Mostrar acciones'} className="relative flex items-center justify-center w-8 h-8 rounded-lg border border-gray-300 bg-white hover:bg-gray-100 active:bg-gray-200 text-gray-500 transition-colors shadow-sm">
                                         <ChevronLeft className={`w-4 h-4 transition-transform duration-200 ${showActions ? 'rotate-90' : '-rotate-90'}`} />
+                                        {!showActions && pendingEnvelopes > 0 && <span className="absolute -top-2 -right-2 bg-red-600 text-white text-[10px] font-black rounded-full min-w-[18px] h-[18px] px-1 flex items-center justify-center">{pendingEnvelopes}</span>}
                                     </button>
                                 </div>
                             </div>
