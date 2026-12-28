@@ -634,6 +634,20 @@
         const NOMINA_CAJA_MS = 2 * 24 * 60 * 60 * 1000;
         // Asistencia: hora de llegada ("HH:MM") y parejas de lavadores del día
         const isWasherRole = (e) => e.role !== 'BOLERO' && e.role !== 'SUPERVISOR';
+        // Perfil de lavador ligado al perfil principal de la misma persona (p. ej. Caja/Entrada que a veces lava):
+        // en asistencia y reportes cuenta como una sola persona; en Nómina sigue siendo su propia fila de comisiones.
+        const linkMapOf = (emps) => Object.fromEntries((emps || []).filter(e => e.linkedTo && e.linkedTo !== e.name).map(e => [e.name, e.linkedTo]));
+        // Junta los registros del día: presente si cualquiera de los dos perfiles está presente
+        const mergeLinkedRecords = (records, linkMap, keepLinked = false) => {
+            const out = { ...(records || {}) };
+            Object.entries(linkMap).forEach(([lav, main]) => {
+                if (!(lav in out)) return;
+                if (out[lav] === true) out[main] = true;
+                else if (!(main in out)) out[main] = out[lav];
+                if (!keepLinked) delete out[lav];
+            });
+            return out;
+        };
         const nowHHMM = () => { const p = tzParts(appNow()); return `${String(p.h).padStart(2, '0')}:${String(p.mi).padStart(2, '0')}`; };
         const fmtHora = (hhmm) => { if (!hhmm) return '—'; const [h, m] = hhmm.split(':').map(Number); return new Date(Date.UTC(2000, 0, 1, h, m)).toLocaleTimeString('es-MX', { hour: 'numeric', minute: '2-digit', timeZone: 'UTC' }); };
         const attendancePairs = (att) => (att?.pairs || []).map(p => p?.washers || []).filter(p => p.length >= 2);
@@ -1865,6 +1879,11 @@ Firma: __________________
                     }
                 });
 
+                // El perfil de lavador ligado no se marca aparte: queda presente/ausente igual que el principal
+                employees.forEach(e => {
+                    const main = e.linkedTo && Object.values(updates).find(u => u.name === e.linkedTo);
+                    if (main && !e.archived && e.active !== main.active) batch.update(doc(db, "employees", e.id), { active: main.active });
+                });
                 const data = { date: dateKey, month: monthKey, records };
                 if (Object.keys(arrivalWrites).length) data.arrivals = arrivalWrites;
                 if (pairs) data.pairs = pairs.filter(p => p.length >= 2 && p.every(n => records[n] === true)).map(p => ({ washers: p }));
@@ -3083,9 +3102,9 @@ Firma: __________________
             useEffect(() => {
                 if (showAttendance) {
                     // Cada día empieza sin nadie; lo ya guardado hoy se carga para seguir agregando
-                    const recs = todayAttendance?.records || {};
+                    const recs = mergeLinkedRecords(todayAttendance?.records, linkMapOf(employees));
                     const init = {};
-                    employees.forEach(e => {
+                    employees.filter(e => !e.linkedTo).forEach(e => {
                         init[e.id] = { id: e.id, name: e.name, active: recs[e.name] === true };
                     });
                     setLocalAttendance(init);
@@ -3818,7 +3837,7 @@ Firma: __________________
                                         </div>
                                         <div className="overflow-y-auto p-4 space-y-5">
                                             <div className="space-y-2">
-                                                {employees.map(e => {
+                                                {employees.filter(e => !e.linkedTo).map(e => {
                                                     const isActive = !!localAttendance[e.id]?.active;
                                                     const saved = savedArr[e.name];
                                                     const savedAt = saved?.recordedAt?.toDate ? saved.recordedAt.toDate() : null;
@@ -4690,7 +4709,7 @@ Firma: __________________
                 const dateStr = typeof record.date === 'string'
                     ? record.date
                     : getLocalDateStr(record.date?.toDate ? record.date.toDate() : new Date(record.date));
-                Object.entries(record.records || {}).forEach(([empName, isPresent]) => {
+                Object.entries(mergeLinkedRecords(record.records, linkMapOf(employees), true)).forEach(([empName, isPresent]) => {
                     if (isPresent && payroll[empName]) {
                         payroll[empName].daysWorked = (payroll[empName].daysWorked || 0) + 1;
                         payroll[empName].datesWorked.push(dateStr);
@@ -5046,11 +5065,13 @@ Firma: __________________
 
         // Resumen anual por empleado para aguinaldos: días presente por mes, total, primer y último día.
         // Incluye empleados ocultos (ya no trabajan) y nombres que solo existen en la asistencia.
-        const buildAguinaldoRows = (employees, attendanceDocs) => {
+        const buildAguinaldoRows = (allEmployees, attendanceDocs) => {
             const byName = {};
             const seen = new Set(); // un día cuenta una sola vez aunque haya dos registros de la misma fecha
+            const linkMap = linkMapOf(allEmployees);
+            const employees = allEmployees.filter(e => !linkMap[e.name]); // perfil de lavador ligado: misma fila que el principal
             attendanceDocs.forEach(({ date, records }) => {
-                Object.entries(records || {}).forEach(([name, present]) => {
+                Object.entries(mergeLinkedRecords(records, linkMap)).forEach(([name, present]) => {
                     if (!present || seen.has(name + '|' + date)) return;
                     seen.add(name + '|' + date);
                     const r = byName[name] || (byName[name] = { months: Array(12).fill(0), total: 0, first: null, last: null });
@@ -5103,10 +5124,12 @@ Firma: __________________
                     (e) => { console.error('Asistencia del día:', e); setAtt(null); });
                 return () => unsub();
             }, [date]);
-            const recs = att?.records || {};
-            const arrivals = att?.arrivals || {};
-            const pairs = attendancePairs(att);
-            const names = [...new Set([...employees.map(e => e.name), ...Object.keys(recs)])];
+            const linkMap = linkMapOf(employees);
+            const recs = mergeLinkedRecords(att?.records, linkMap);
+            const arrivals = { ...(att?.arrivals || {}) };
+            Object.entries(linkMap).forEach(([lav, main]) => { if (!arrivals[main] && arrivals[lav]) arrivals[main] = arrivals[lav]; delete arrivals[lav]; });
+            const pairs = attendancePairs(att).map(p => p.map(n => linkMap[n] || n));
+            const names = [...new Set([...employees.filter(e => !linkMap[e.name]).map(e => e.name), ...Object.keys(recs)])];
             const roleOf = (n) => employees.find(e => e.name === n)?.role;
             const rows = names.map(n => {
                 const a = arrivals[n];
@@ -5119,7 +5142,7 @@ Firma: __________________
                 }
                 const partner = pairs.find(p => p.includes(n));
                 return { n, state: recs[n] === true ? 'P' : recs[n] === false ? 'A' : null, time: a?.time || '', at, lag, partner: partner ? partner.filter(x => x !== n) : [], role: roleOf(n) };
-            }).filter(r => r.state || employees.some(e => e.name === r.n))
+            }).filter(r => r.state || employees.some(e => e.name === r.n && !linkMap[e.name]))
               .sort((x, y) => (x.state === 'P' ? 0 : x.state === 'A' ? 1 : 2) - (y.state === 'P' ? 0 : y.state === 'A' ? 1 : 2) || (x.time || '99').localeCompare(y.time || '99') || x.n.localeCompare(y.n));
             const fmtLag = (m) => m >= 60 ? `+${Math.floor(m / 60)} h ${m % 60} min` : `+${m} min`;
             // Grupos: cada pareja junta (por hora de llegada), luego los presentes sin pareja, luego las faltas
@@ -5144,7 +5167,7 @@ Firma: __________________
                         <div className="p-6 text-center text-gray-500">Caja no ha tomado asistencia este día.</div>
                     ) : (
                         <>
-                            <div className="px-4 py-2 text-sm text-gray-600 border-b">{presentCount} presentes · {absentCount} faltas{pairs.length ? ` · ${pairs.length} parejas` : ''}</div>
+                            <div className="px-4 py-2 text-sm text-gray-600 border-b">{presentCount} {presentCount === 1 ? 'presente' : 'presentes'} · {absentCount} {absentCount === 1 ? 'falta' : 'faltas'}{pairs.length ? ` · ${pairs.length} ${pairs.length === 1 ? 'pareja' : 'parejas'}` : ''}</div>
                             <div className="overflow-x-auto">
                                 <table className="w-full text-sm">
                                     <thead className="bg-gray-50 text-gray-600"><tr><th className="p-2 text-left w-36">Registrado</th><th className="p-2 text-left">Empleado</th><th className="p-2 text-right w-28">Llegó</th></tr></thead>
@@ -5184,10 +5207,11 @@ Firma: __________________
                 const q = query(collection(db, "attendance"), where("month", "==", reportMonth));
                 const snapshot = await getDocs(q);
                 const attendanceData = {};
-                snapshot.forEach(doc => { attendanceData[doc.id] = doc.data().records; });
+                const linkMap = linkMapOf(allEmployees);
+                snapshot.forEach(doc => { attendanceData[doc.id] = mergeLinkedRecords(doc.data().records, linkMap); });
 
                 const daysInMonth = new Date(reportMonth.split('-')[0], reportMonth.split('-')[1], 0).getDate();
-                PdfService.generateAttendance(reportMonth, allEmployees, attendanceData, daysInMonth);
+                PdfService.generateAttendance(reportMonth, allEmployees.filter(e => !linkMap[e.name]), attendanceData, daysInMonth);
             };
 
             const fetchYearAttendance = () => getDocs(query(
@@ -5289,7 +5313,8 @@ Firma: __________________
             const handleEditEmployee = (emp) => setEditingEmp({ ...emp, role: emp.role || 'WASHER', baseSalary: emp.baseSalary || 0, commissionPct: emp.commissionPct || 0, curp: emp.curp || '' });
             const saveEmployeeChanges = () => {
                 if (!editingEmp) return;
-                updateEmployee(editingEmp.id, { role: editingEmp.role, baseSalary: parseFloat(editingEmp.baseSalary) || 0, commissionPct: parseFloat(editingEmp.commissionPct) || 0, curp: editingEmp.curp || '' });
+                const linkedTo = editingEmp.role === 'WASHER' && editingEmp.linkedTo ? editingEmp.linkedTo : null;
+                updateEmployee(editingEmp.id, { role: editingEmp.role, baseSalary: parseFloat(editingEmp.baseSalary) || 0, commissionPct: parseFloat(editingEmp.commissionPct) || 0, curp: editingEmp.curp || '', linkedTo });
                 setEditingEmp(null);
             };
 
@@ -5300,7 +5325,7 @@ Firma: __________________
                         <div key={e.id} className="flex justify-between items-center p-3 bg-gray-50 rounded-lg">
                             <div>
                                 <span className="font-medium block">{e.name}</span>
-                                <span className="text-xs text-gray-500 uppercase font-bold">{e.role === 'SUPERVISOR' ? 'Supervisor' : (e.role === 'BOLERO' ? 'Bolero' : 'Lavador')}</span>
+                                <span className="text-xs text-gray-500 uppercase font-bold">{e.role === 'SUPERVISOR' ? 'Supervisor' : (e.role === 'BOLERO' ? 'Bolero' : 'Lavador')}{e.linkedTo && <span className="normal-case font-normal"> · ligado a {e.linkedTo}</span>}</span>
                             </div>
                             <div className="flex items-center gap-3">
                                 <span className={`text-xs font-bold px-2 py-1 rounded ${e.active ? 'bg-green-100 text-green-700' : 'bg-red-100 text-red-700'}`}>{e.active ? 'Presente' : 'Ausente'}</span>
@@ -5314,6 +5339,16 @@ Firma: __________________
                             <div className="space-y-4">
                                 <div><label className="block text-sm font-bold text-gray-600 mb-1">Rol</label><select className="w-full border p-2 rounded bg-white" value={editingEmp.role} onChange={e => setEditingEmp({ ...editingEmp, role: e.target.value })}><option value="WASHER">Lavador (Comisión Estandar)</option><option value="SUPERVISOR">Supervisor (Sueldo + % Ventas)</option><option value="BOLERO">Bolero (% de Boleadas)</option></select></div>
                                 {editingEmp.role === 'SUPERVISOR' && (<><div><label className="block text-sm font-bold text-gray-600 mb-1">CURP</label><input type="text" className="w-full border p-2 rounded uppercase" value={editingEmp.curp || ''} onChange={e => setEditingEmp({ ...editingEmp, curp: e.target.value.toUpperCase() })} placeholder="Ingrese CURP" /></div><div><label className="block text-sm font-bold text-gray-600 mb-1">Sueldo Base Semanal ($)</label><input type="number" className="w-full border p-2 rounded" value={editingEmp.baseSalary} onChange={e => setEditingEmp({ ...editingEmp, baseSalary: e.target.value })} /></div><div><label className="block text-sm font-bold text-gray-600 mb-1">Comisión de Ventas Totales (%)</label><input type="number" className="w-full border p-2 rounded" value={editingEmp.commissionPct} onChange={e => setEditingEmp({ ...editingEmp, commissionPct: e.target.value })} placeholder="Ej. 5" /></div></>)}
+                                {editingEmp.role === 'WASHER' && (
+                                    <div>
+                                        <label className="block text-sm font-bold text-gray-600 mb-1">Es la misma persona que</label>
+                                        <select className="w-full border p-2 rounded bg-white" value={editingEmp.linkedTo || ''} onChange={e => setEditingEmp({ ...editingEmp, linkedTo: e.target.value })}>
+                                            <option value="">— Nadie (lavador normal) —</option>
+                                            {employees.filter(o => o.id !== editingEmp.id && o.role !== 'WASHER').map(o => <option key={o.id} value={o.name}>{o.name}</option>)}
+                                        </select>
+                                        <p className="text-xs text-gray-500 mt-1">Para quien tiene otro puesto y a veces lava: en Asistencia sale una sola vez (con su perfil principal) y en Entrada aparece en Personalizado los días que vino. Sus comisiones siguen en su propia fila de Nómina.</p>
+                                    </div>
+                                )}
                                 {editingEmp.role === 'BOLERO' && (<div><label className="block text-sm font-bold text-gray-600 mb-1">Comisión de Boleadas (%)</label><input type="number" className="w-full border p-2 rounded" value={editingEmp.commissionPct} onChange={e => setEditingEmp({ ...editingEmp, commissionPct: e.target.value })} placeholder="Ej. 50" /></div>)}
                             </div>
                         </Modal>

@@ -61,7 +61,7 @@ Both pages run on Ciudad Juárez time no matter what time zone or clock a device
 | `cash_pickups` | One per safe pickup (Admin → Reportes → Recolectar retiro): what loose cash should have been there (retiros − nómina envelopes filled since the last pickup, delivered or still waiting; waiting envelopes stay sealed in the drawer and are only counted), what was counted, the envelopes still waiting (`envelopeKeys`, so they aren't subtracted again later) and the retiro ids it closed. |
 | `deductions` | Payroll deductions (snacks, advances). |
 | `attendance` | Daily attendance, one doc per date (`YYYY-MM-DD`): `records` (name → present), `arrivals` (name → `{time: "HH:MM" typed by Caja, recordedAt, by}`) and `pairs` (`[{washers: [...]}]`), which Entrada offers as one-tap washer choices. Admin → Reportes → Asistencia shows each day live. |
-| `employees` | Washers, supervisors and boleros. |
+| `employees` | Washers, supervisors and boleros. A washer profile can have `linkedTo` (the name of the same person's main profile, e.g. a supervisor who sometimes washes): Caja marks attendance once on the main profile, the washer profile follows it and shows in Entrada → Personalizado on days the person came, and every attendance report counts them as one person (present if either profile is). In Nómina the washer profile keeps its own commission row. Set it in Configuración → Empleados. |
 | `admin_snacks`, `cortesias` | Approval requests. |
 | `settings` | `prices`, `commissions`, `general` (exchange rate, snack price). |
 | `extras` | Extra services and their prices/commissions (one document per extra). |

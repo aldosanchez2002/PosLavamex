@@ -500,7 +500,9 @@
                 const dayLabor = {}; // fecha → { wash, sup, bolero, paid }
                 const dayObj = (k) => dayLabor[k] || (dayLabor[k] = { wash: 0, sup: 0, bolero: 0, paid: false });
                 const presentByDay = {};
-                attendance.forEach(a => { const k = a.date || a.id; presentByDay[k] = new Set(Object.entries(a.records || {}).filter(([, v]) => v).map(([n]) => n)); });
+                // Perfil de lavador ligado (misma persona): cuenta como presente al perfil principal
+                const linkTo = Object.fromEntries(employees.filter(e => e.linkedTo).map(e => [e.name, e.linkedTo]));
+                attendance.forEach(a => { const k = a.date || a.id; presentByDay[k] = new Set(Object.entries(a.records || {}).filter(([, v]) => v).flatMap(([n]) => linkTo[n] ? [n, linkTo[n]] : [n])); });
                 const supervisors = employees.filter(e => e.role === 'SUPERVISOR' || e.isSupervisor === true);
                 const boleros = employees.filter(e => e.role === 'BOLERO');
                 const recorded = Object.fromEntries(nominas.map(n => [`${n.start}_${n.end}`, n]));
