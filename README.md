@@ -54,7 +54,7 @@ Users and passwords live in the Firestore collection `pos_credentials` and are m
 | `business_expenses` | Administrative expenses paid outside the register (do not affect the daily cash count). |
 | `cash_counts` | Arqueos (declared cash). |
 | `cash_drops` / `cash_ins` | Cash taken out of / added to the register. A retiro (`cash_drops`) goes into the on-site safe as `PENDING_PICKUP`; a pickup marks it `PICKED_UP` (`pickedUpAt`, `pickedUpBy`, `pickupId`). |
-| `cash_pickups` | One per safe pickup (Admin → Reportes → Recolectar retiro): what should have been there (retiros − nómina delivered since the last pickup; each pickup takes everything), what was counted, and the retiro ids it closed. |
+| `cash_pickups` | One per safe pickup (Admin → Reportes → Recolectar retiro): what loose cash should have been there (retiros − nómina envelopes filled since the last pickup, delivered or still waiting; waiting envelopes stay sealed in the drawer and are only counted), what was counted, the envelopes still waiting (`envelopeKeys`, so they aren't subtracted again later) and the retiro ids it closed. |
 | `deductions` | Payroll deductions (snacks, advances). |
 | `attendance` | Daily attendance, one doc per date (`YYYY-MM-DD`): `records` (name → present), `arrivals` (name → `{time: "HH:MM" typed by Caja, recordedAt, by}`) and `pairs` (`[{washers: [...]}]`), which Entrada offers as one-tap washer choices. Admin → Reportes → Asistencia shows each day live. |
 | `employees` | Washers, supervisors and boleros. |
