@@ -6253,9 +6253,11 @@ Firma: __________________
                         const nomSnap = await getDocs(since
                             ? query(collection(db, "nominas"), where("sentAt", ">=", new Date(since.getTime() - 35 * 864e5)))
                             : collection(db, "nominas"));
-                        let nominaMxn = 0; const nominaItems = [];
+                        let nominaMxn = 0, nominaCount = 0, pendMxn = 0, pendCount = 0; const nominaItems = [];
                         nomSnap.docs.forEach(d => {
                             const n = d.data();
+                            // Sobres mandados a Caja que siguen guardados (ni entregados ni no reclamados)
+                            if (n.status === 'SENT') nominaCashRows(n).filter(r => nominaIsOpen(n, r.key)).forEach(r => { pendMxn += r.net; pendCount++; });
                             let sum = 0, count = 0;
                             Object.values(n.payments || {}).forEach(pay => {
                                 if (!pay) return;
@@ -6263,10 +6265,10 @@ Firma: __________________
                                 if (since && at && at <= since) return;
                                 sum += pay.amount || 0; count++;
                             });
-                            if (count) { nominaMxn += sum; nominaItems.push({ label: formatNominaPeriod(n.start, n.end), sum, count }); }
+                            if (count) { nominaMxn += sum; nominaCount += count; nominaItems.push({ label: formatNominaPeriod(n.start, n.end), sum, count }); }
                         });
                         const drops = dropsSnap.docs.map(d => ({ id: d.id, ...d.data(), timestamp: d.data().timestamp?.toDate?.() || new Date() })).sort((a, b) => b.timestamp - a.timestamp);
-                        if (!cancelled) setData({ drops, pickups, nominaMxn: Math.round(nominaMxn * 100) / 100, nominaItems });
+                        if (!cancelled) setData({ drops, pickups, nominaMxn: Math.round(nominaMxn * 100) / 100, nominaItems, nominaCount, pendMxn: Math.round(pendMxn * 100) / 100, pendCount });
                     } catch (e) {
                         console.error('Caja fuerte:', e);
                         if (!cancelled) setError(e.message === 'rules' ? 'rules' : 'load');
@@ -6279,7 +6281,7 @@ Firma: __________________
             if (error) return <div className="max-w-xl mx-auto bg-red-50 border border-red-200 text-red-700 rounded-xl p-6 text-center font-medium space-y-3"><div>No se pudieron cargar los retiros. Revisa la conexión.</div><button onClick={() => setReload(r => r + 1)} className="px-4 py-2 rounded-lg bg-red-600 text-white font-bold">Reintentar</button></div>;
             if (!data) return <div className="flex items-center justify-center p-12 text-gray-500 gap-2"><Loader2 className="animate-spin" size={20} /> Cargando retiros...</div>;
 
-            const { drops, pickups, nominaMxn, nominaItems } = data;
+            const { drops, pickups, nominaMxn, nominaItems, nominaCount, pendMxn, pendCount } = data;
             const last = pickups[0] || null;
             const initial = !last;
             const retirosMxn = Math.round(drops.reduce((a, d) => a + (d.amountMxn || 0), 0) * 100) / 100;
@@ -6343,8 +6345,9 @@ Firma: __________________
                         ) : (
                             <div className="text-sm text-gray-700 border-t pt-3 space-y-1">
                                 <div className="flex justify-between"><span>Retiros sin recoger ({drops.length})</span><span className="font-bold">{formatCurrency(retirosMxn)} · {fmtUsd(retirosUsd)}</span></div>
-                                <div className="flex justify-between"><span>− Nómina entregada {nominaItems.length ? `(${nominaItems.map(n => n.label).join(', ')})` : ''}</span><span className="font-bold text-red-600">−{formatCurrency(nominaMxn)}</span></div>
+                                <div className="flex justify-between"><span>− Nómina entregada{nominaItems.length ? ` ${nominaItems.map(n => n.label).join(', ')}` : ''} ({nominaCount} {nominaCount === 1 ? 'sobre' : 'sobres'})</span><span className="font-bold text-red-600">−{formatCurrency(nominaMxn)}</span></div>
                                 <div className="flex justify-between border-t pt-1"><span className="font-bold">= Debería haber</span><span className="font-black">{formatCurrency(expectedMxn)} · {fmtUsd(expectedUsd)}</span></div>
+                                {pendCount > 0 && <div className="flex justify-between text-amber-700"><span>Incluye nómina por entregar ({pendCount} {pendCount === 1 ? 'sobre' : 'sobres'})</span><span className="font-bold">{formatCurrency(pendMxn)}</span></div>}
                             </div>
                         )}
                     </div>
