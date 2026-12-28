@@ -5090,6 +5090,15 @@ Firma: __________________
             }).filter(r => r.state || employees.some(e => e.name === r.n))
               .sort((x, y) => (x.state === 'P' ? 0 : x.state === 'A' ? 1 : 2) - (y.state === 'P' ? 0 : y.state === 'A' ? 1 : 2) || (x.time || '99').localeCompare(y.time || '99') || x.n.localeCompare(y.n));
             const fmtLag = (m) => m >= 60 ? `+${Math.floor(m / 60)} h ${m % 60} min` : `+${m} min`;
+            // Grupos: cada pareja junta (por hora de llegada), luego los presentes sin pareja, luego las faltas
+            const byName = Object.fromEntries(rows.map(r => [r.n, r]));
+            const inPair = new Set(pairs.flat());
+            const groups = [
+                ...pairs.map(p => p.map(n => byName[n]).filter(Boolean).sort((x, y) => (x.time || '99').localeCompare(y.time || '99'))).filter(g => g.length),
+                ...rows.filter(r => r.state === 'P' && !inPair.has(r.n)).map(r => [r]),
+            ].sort((g1, g2) => (g1[0].time || '99').localeCompare(g2[0].time || '99'));
+            const others = rows.filter(r => r.state !== 'P' && !inPair.has(r.n));
+            if (others.length) groups.push(others);
             const presentCount = rows.filter(r => r.state === 'P').length, absentCount = rows.filter(r => r.state === 'A').length;
             return (
                 <div className="bg-white rounded-xl shadow-sm border border-gray-200 overflow-hidden max-w-3xl mx-auto">
@@ -5106,17 +5115,18 @@ Firma: __________________
                             <div className="px-4 py-2 text-sm text-gray-600 border-b">{presentCount} presentes · {absentCount} faltas{pairs.length ? ` · ${pairs.length} parejas` : ''}</div>
                             <div className="overflow-x-auto">
                                 <table className="w-full text-sm">
-                                    <thead className="bg-gray-50 text-gray-600"><tr><th className="p-2 text-left">Empleado</th><th className="p-2 text-left">Llegó</th><th className="p-2 text-left">Registrado</th><th className="p-2 text-left">Pareja</th></tr></thead>
-                                    <tbody>
-                                        {rows.map(r => (
-                                            <tr key={r.n} className={`border-t ${r.state === 'A' ? 'bg-red-50/50' : ''}`}>
-                                                <td className="p-2 font-bold text-gray-800">{r.n}{r.role === 'SUPERVISOR' ? <span className="ml-1 text-xs font-normal text-gray-500">supervisor</span> : r.role === 'BOLERO' ? <span className="ml-1 text-xs font-normal text-gray-500">bolero</span> : null}</td>
-                                                <td className="p-2 whitespace-nowrap">{r.state === 'P' ? (r.time ? <span className="font-bold">{fmtHora(r.time)}</span> : <span className="text-green-700">Presente</span>) : r.state === 'A' ? <span className="font-bold text-red-600">Faltó</span> : <span className="text-gray-400">Sin registrar</span>}</td>
-                                                <td className="p-2 whitespace-nowrap text-gray-600">{r.at ? <>{r.at.toLocaleTimeString('es-MX', { hour: 'numeric', minute: '2-digit' })}{getLocalDateStr(r.at) !== date ? ` (${r.at.toLocaleDateString('es-MX', { day: 'numeric', month: 'short' })})` : ''}{r.lag != null && r.lag > 15 ? <span className="ml-1 text-xs text-amber-700">{fmtLag(r.lag)}</span> : null}</> : '—'}</td>
-                                                <td className="p-2 text-gray-600">{r.partner.join(', ') || ''}</td>
-                                            </tr>
-                                        ))}
-                                    </tbody>
+                                    <thead className="bg-gray-50 text-gray-600"><tr><th className="p-2 text-left w-36">Registrado</th><th className="p-2 text-left">Empleado</th><th className="p-2 text-right w-28">Llegó</th></tr></thead>
+                                    {groups.map((g, gi) => (
+                                        <tbody key={gi} className={gi ? 'border-t-[10px] border-white' : ''}>
+                                            {g.map((r, ri) => (
+                                                <tr key={r.n} className={`${r.state === 'A' ? 'bg-red-50/50' : g.length > 1 && r.state === 'P' ? 'bg-blue-50/40' : ''} ${ri ? 'border-t border-gray-100' : ''}`}>
+                                                    <td className="p-2 whitespace-nowrap text-gray-600">{r.at ? <>{r.at.toLocaleTimeString('es-MX', { hour: 'numeric', minute: '2-digit' })}{getLocalDateStr(r.at) !== date ? ` (${r.at.toLocaleDateString('es-MX', { day: 'numeric', month: 'short' })})` : ''}{r.lag != null && r.lag > 15 ? <span className="ml-1 text-xs text-amber-700">{fmtLag(r.lag)}</span> : null}</> : '—'}</td>
+                                                    <td className="p-2 font-bold text-gray-800">{r.n}{r.role === 'SUPERVISOR' ? <span className="ml-1 text-xs font-normal text-gray-500">supervisor</span> : r.role === 'BOLERO' ? <span className="ml-1 text-xs font-normal text-gray-500">bolero</span> : null}</td>
+                                                    <td className="p-2 whitespace-nowrap text-right">{r.state === 'P' ? (r.time ? <span className="font-bold">{fmtHora(r.time)}</span> : <span className="text-green-700">Presente</span>) : r.state === 'A' ? <span className="font-bold text-red-600">Faltó</span> : <span className="text-gray-400">Sin registrar</span>}</td>
+                                                </tr>
+                                            ))}
+                                        </tbody>
+                                    ))}
                                 </table>
                             </div>
                         </>
