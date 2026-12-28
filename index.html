@@ -586,7 +586,13 @@
         const getNominaDefaultPeriod = () => { const d = new Date(); d.setDate(d.getDate() - 2); return getDefaultPayPeriod(d); };
 
         // Nóminas mandadas a Caja (colección "nominas", un doc por periodo)
-        const NOMINA_CAJA_MS = 2 * 24 * 60 * 60 * 1000; // en Caja solo se ve lo mandado en los últimos 2 días
+        const NOMINA_CAJA_MS = 2 * 24 * 60 * 60 * 1000;
+        // Asistencia: hora de llegada ("HH:MM") y parejas de lavadores del día
+        const isWasherRole = (e) => e.role !== 'BOLERO' && e.role !== 'SUPERVISOR';
+        const nowHHMM = () => { const d = new Date(); return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; };
+        const fmtHora = (hhmm) => { if (!hhmm) return '—'; const [h, m] = hhmm.split(':').map(Number); return new Date(2000, 0, 1, h, m).toLocaleTimeString('es-MX', { hour: 'numeric', minute: '2-digit' }); };
+        const attendancePairs = (att) => (att?.pairs || []).map(p => p?.washers || []).filter(p => p.length >= 2);
+        const sameMembers = (a, b) => a.length === b.length && a.every(x => b.includes(x)); // en Caja solo se ve lo mandado en los últimos 2 días
         const nominaDocId = (start, end) => `${start}_${end}`;
         const nominaKey = (name) => String(name).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '') || 'x';
         const formatNominaPeriod = (start, end) => {
@@ -1500,6 +1506,8 @@ Firma: __________________
             const [role, setRole] = useState(() => readSession()?.role || null);
             const [view, setView] = useState(() => readSession()?.role === 'ADMIN' ? 'ADMIN' : 'GREETER');
             const [employees, setEmployees] = useState([]);
+            const [todayKey, setTodayKey] = useState(() => getLocalDateStr());
+            const [todayAttendance, setTodayAttendance] = useState(null);
             const [posCredentials, setPosCredentials] = useState([]);
             const [posCredentialsLoaded, setPosCredentialsLoaded] = useState(false);
             const [tickets, setTickets] = useState([]);
@@ -1567,6 +1575,19 @@ Firma: __________________
                 });
                 return () => unsub();
             }, []);
+
+            // Asistencia de hoy (llegadas y parejas) en vivo; cambia de día sola
+            useEffect(() => {
+                const timer = setInterval(() => setTodayKey(getLocalDateStr()), 60 * 1000);
+                return () => clearInterval(timer);
+            }, []);
+            useEffect(() => {
+                setTodayAttendance(null);
+                const unsub = onSnapshot(doc(db, "attendance", todayKey),
+                    (snap) => setTodayAttendance(snap.exists() ? snap.data() : null),
+                    (e) => console.error('Asistencia de hoy:', e));
+                return () => unsub();
+            }, [todayKey]);
 
             useEffect(() => {
                 const unsub = onSnapshot(collection(db, "pos_credentials"), (snap) => {
@@ -1780,11 +1801,14 @@ Firma: __________________
                 await updateDoc(doc(db, "tickets", ticketId), { extras: newExtras, price: totals.totalPrice, commission: totals.totalCommission });
             });
 
-            const saveBatchAttendance = (updates) => handleDbAction(async () => {
+            // arrivals: { nombre: "HH:MM" } que escribió Caja; pairs: [[nombre, nombre], ...]
+            const saveBatchAttendance = (updates, arrivals, pairs) => handleDbAction(async () => {
                 const batch = writeBatch(db);
                 const dateKey = getLocalDateStr();
                 const monthKey = dateKey.slice(0, 7);
                 const records = {};
+                const arrivalWrites = {};
+                const prevArrivals = (todayAttendance?.date === dateKey && todayAttendance.arrivals) || {};
 
                 Object.values(updates).forEach(item => {
                     records[item.name] = item.active;
@@ -1792,14 +1816,19 @@ Firma: __________________
                         const empRef = doc(db, "employees", item.id);
                         batch.update(empRef, { active: item.active });
                     }
+                    if (arrivals) {
+                        const time = item.active ? (arrivals[item.name] || '') : '';
+                        const old = prevArrivals[item.name];
+                        // Solo se registra la hora de captura cuando la llegada es nueva o cambió
+                        if (time && (!old || old.time !== time)) arrivalWrites[item.name] = { time, recordedAt: serverTimestamp(), by: role };
+                        else if (!time && old) arrivalWrites[item.name] = null;
+                    }
                 });
 
-                const attendanceRef = doc(db, "attendance", dateKey);
-                batch.set(attendanceRef, {
-                    date: dateKey,
-                    month: monthKey,
-                    records: records
-                }, { merge: true });
+                const data = { date: dateKey, month: monthKey, records };
+                if (Object.keys(arrivalWrites).length) data.arrivals = arrivalWrites;
+                if (pairs) data.pairs = pairs.filter(p => p.length >= 2 && p.every(n => records[n] === true)).map(p => ({ washers: p }));
+                batch.set(doc(db, "attendance", dateKey), data, { merge: true });
 
                 await batch.commit();
             });
@@ -2156,7 +2185,7 @@ Firma: __________________
                 validateAndLogin, addPosCredential, updatePosCredential, deletePosCredential, resetPosCredential,
                 editingTicket, startEdit, cancelEdit, activeId, setActiveId, payment, setPayment,
                 connectMode, connectIds, openConnectPicker, closeConnectPicker, toggleConnectId, connectSelected, disconnectSelected, disconnectTicket,
-                saveTicket, updateSnacks, updateQuickItem, saveBatchAttendance, addEmployee, archiveEmployee, deleteTicket, addDeduction,
+                saveTicket, updateSnacks, updateQuickItem, saveBatchAttendance, todayAttendance, addEmployee, archiveEmployee, deleteTicket, addDeduction,
                 addExpense, addAvance, addBusinessExpense, updateExpense, resolveExpense, processPayment, processCardPayment, processMultiPayment, addCashCount, addCashDrop, addCashIn,
                 updateEmployee, addAdminSnack, approveAdminSnack, deleteAdminSnack, addCortesia, approveCortesia, rejectCortesia,
                 getOpeningCash, sendNomina, withdrawNomina, setNominaPayment, setNominaUnclaimed,
@@ -2432,11 +2461,12 @@ Firma: __________________
         );
 
         const GreeterView = () => {
-            const { employees, saveTicket, editingTicket, cancelEdit, prices, extrasList, isSubmitting, tickets, deleteTicket, startEdit, role, snackPrice, connectMode, connectIds, openConnectPicker, closeConnectPicker, toggleConnectId, connectSelected, disconnectSelected, disconnectTicket } = useContext(AppContext);
+            const { employees, todayAttendance, saveTicket, editingTicket, cancelEdit, prices, extrasList, isSubmitting, tickets, deleteTicket, startEdit, role, snackPrice, connectMode, connectIds, openConnectPicker, closeConnectPicker, toggleConnectId, connectSelected, disconnectSelected, disconnectTicket } = useContext(AppContext);
             const [subTab, setSubTab] = useState('FORM');
             const [size, setSize] = useState(null);
             const [service, setService] = useState(null);
             const [washers, setWashers] = useState([]);
+            const [customWashers, setCustomWashers] = useState(false);
             const [extras, setExtras] = useState([]);
             const [snackCount, setSnackCount] = useState(0);
             const [pinoCount, setPinoCount] = useState(0);
@@ -2470,7 +2500,7 @@ Firma: __________________
                     setOpenStep(null);
                     setDescError(false);
                 } else {
-                    setSize(null); setService(null); setWashers([]); setExtras([]); setDesc(''); setSnackCount(0); setPinoCount(0);
+                    setSize(null); setService(null); setWashers([]); setCustomWashers(false); setExtras([]); setDesc(''); setSnackCount(0); setPinoCount(0);
                     setOpenStep('SIZE');
                 }
             }, [editingTicket]);
@@ -2579,7 +2609,7 @@ Firma: __________________
                 const newId = await saveTicket({ size, service, washers, extras: finalExtras, vehicleDesc: desc, snackCount });
                 // Si el guardado falló no se limpia la captura: el ticket se volvería a teclear.
                 if (isNew && newId) {
-                    setSize(null); setService(null); setWashers([]); setExtras([]); setDesc(''); setSnackCount(0); setPinoCount(0); setOpenStep('SIZE');
+                    setSize(null); setService(null); setWashers([]); setCustomWashers(false); setExtras([]); setDesc(''); setSnackCount(0); setPinoCount(0); setOpenStep('SIZE');
                     setShowVarios(false); setDescError(false);
                 }
             };
@@ -2615,9 +2645,36 @@ Firma: __________________
             );
             const renderSizes = () => renderCard(Car, '1. Tamaño', sizesContent());
 
+            // Parejas del día (las arma Caja en Asistencia); "Personalizado" muestra a todos los lavadores que vinieron
+            const presentWashers = employees.filter(e => e.active && isWasherRole(e));
+            const dayPairs = attendancePairs(todayAttendance).filter(p => p.every(n => presentWashers.some(e => e.name === n)));
+            const washersMatchPair = washers.length === 0 || dayPairs.some(p => sameMembers(p, washers));
+            const showWasherGrid = dayPairs.length === 0 || customWashers || !washersMatchPair;
             const washersContent = () => (
+                <div className="space-y-3">
+                    {dayPairs.length > 0 && (
+                        <div className={`grid ${isDesktop ? 'grid-cols-2 gap-2' : 'grid-cols-1 sm:grid-cols-2 gap-3'}`}>
+                            {dayPairs.map(p => {
+                                const sel = sameMembers(p, washers);
+                                return (
+                                    <button key={p.join('|')} onClick={() => { setWashers(sel ? [] : [...p]); setCustomWashers(false); }}
+                                        className={`${isDesktop ? 'p-2 text-sm' : 'p-3'} rounded-lg border-2 text-left font-medium transition-all ${sel ? 'bg-green-100 border-green-600 text-green-800 shadow-inner' : 'border-gray-200 hover:bg-gray-50'}`}>
+                                        {p.map(n => <div key={n} className="leading-tight">{n}</div>)}
+                                    </button>
+                                );
+                            })}
+                            <button onClick={() => setCustomWashers(v => !v)}
+                                className={`${isDesktop ? 'p-2 text-sm' : 'p-3'} rounded-lg border-2 border-dashed font-bold transition-all ${showWasherGrid ? 'border-blue-500 text-blue-700 bg-blue-50' : 'border-gray-300 text-gray-600 hover:bg-gray-50'}`}>
+                                Personalizado
+                            </button>
+                        </div>
+                    )}
+                    {showWasherGrid && washersGrid()}
+                </div>
+            );
+            const washersGrid = () => (
                 <div className={`grid ${isDesktop ? 'grid-cols-2 gap-2' : 'grid-cols-2 sm:grid-cols-3 gap-3'}`}>
-                    {employees.filter(e => e.active && e.role !== 'BOLERO' && e.role !== 'SUPERVISOR').map(e => (
+                    {presentWashers.map(e => (
                         <button key={e.name} onClick={() => toggle(e.name)}
                             className={`${isDesktop ? 'p-2 text-sm' : 'p-4'} rounded-lg border-2 text-center font-medium transition-all ${washers.includes(e.name) ? 'bg-green-100 border-green-600 text-green-800 shadow-inner' : 'border-gray-200 hover:bg-gray-50'}`}>
                             {e.name}
@@ -2908,7 +2965,7 @@ Firma: __________________
         };
 
         const CashierView = () => {
-            const { db, setNominaPayment, tickets, history, activeId, setActiveId, payment, setPayment, processPayment, processCardPayment, processMultiPayment, deleteTicket, startEdit, openConnectPicker, updateSnacks, updateQuickItem, addDeduction, addExpense, addAvance, employees, exRate, saveBatchAttendance, isSubmitting, role, snackPrice, expenses, addCashCount, addCashDrop, cashDrops, cashIns, getOpeningCash, extrasList, addAdminSnack, cashCounts, addCortesia } = useContext(AppContext);
+            const { db, setNominaPayment, tickets, history, activeId, setActiveId, payment, setPayment, processPayment, processCardPayment, processMultiPayment, deleteTicket, startEdit, openConnectPicker, updateSnacks, updateQuickItem, addDeduction, addExpense, addAvance, employees, exRate, saveBatchAttendance, todayAttendance, isSubmitting, role, snackPrice, expenses, addCashCount, addCashDrop, cashDrops, cashIns, getOpeningCash, extrasList, addAdminSnack, cashCounts, addCortesia } = useContext(AppContext);
             const t = tickets.find(x => x.id === activeId);
             const [showSnack, setShowSnack] = useState(false);
             const [showAdminSnack, setShowAdminSnack] = useState(false);
@@ -2978,25 +3035,44 @@ Firma: __________________
             const [showCortesia, setShowCortesia] = useState(false);
             const [cortesiaReason, setCortesiaReason] = useState('');
 
+            const [localArrivals, setLocalArrivals] = useState({});
+            const [localPairs, setLocalPairs] = useState([]);
+            const [pairDraft, setPairDraft] = useState([]);
+            const [savingAttendance, setSavingAttendance] = useState(false);
             useEffect(() => {
                 if (showAttendance) {
+                    // Cada día empieza sin nadie; lo ya guardado hoy se carga para seguir agregando
+                    const recs = todayAttendance?.records || {};
                     const init = {};
                     employees.forEach(e => {
-                        init[e.id] = { id: e.id, name: e.name, active: e.active };
+                        init[e.id] = { id: e.id, name: e.name, active: recs[e.name] === true };
                     });
                     setLocalAttendance(init);
+                    const arr = {};
+                    Object.entries(todayAttendance?.arrivals || {}).forEach(([n, a]) => { if (a?.time) arr[n] = a.time; });
+                    setLocalArrivals(arr);
+                    setLocalPairs(attendancePairs(todayAttendance));
+                    setPairDraft([]);
                 }
-            }, [showAttendance, employees]);
+            }, [showAttendance]);
 
             const handleLocalToggle = (id) => {
-                setLocalAttendance(prev => ({
-                    ...prev,
-                    [id]: { ...prev[id], active: !prev[id].active }
-                }));
+                const item = localAttendance[id];
+                const nowActive = !item.active;
+                setLocalAttendance(prev => ({ ...prev, [id]: { ...prev[id], active: nowActive } }));
+                setLocalArrivals(prev => { const next = { ...prev }; if (nowActive) { if (!next[item.name]) next[item.name] = nowHHMM(); } else delete next[item.name]; return next; });
+                if (!nowActive) {
+                    setLocalPairs(prev => prev.filter(p => !p.includes(item.name)));
+                    setPairDraft(prev => prev.filter(n => n !== item.name));
+                }
             };
 
             const handleSaveAttendance = async () => {
-                await saveBatchAttendance(localAttendance);
+                const missing = Object.values(localAttendance).filter(i => i.active && !localArrivals[i.name]);
+                if (missing.length) return alert(`Falta la hora de llegada de: ${missing.map(i => i.name).join(', ')}`);
+                setSavingAttendance(true);
+                await saveBatchAttendance(localAttendance, localArrivals, localPairs);
+                setSavingAttendance(false);
                 alert("Asistencia guardada.");
                 setShowAttendance(false);
             };
@@ -3685,31 +3761,74 @@ Firma: __________________
                             </div>
                         )}
 
-                        {showAttendance && (
-                            <Modal title="Asistencia" icon={UserCheck} onClose={() => setShowAttendance(false)} footer={
-                                <div className="flex gap-2">
-                                    <Button onClick={() => setShowAttendance(false)} variant="secondary" className="flex-1">Cerrar</Button>
-                                    <Button onClick={handleSaveAttendance} variant="success" className="flex-1"><Upload size={18} className="mr-2" /> Guardar</Button>
-                                </div>
-                            }>
-                                <div className="max-h-80 overflow-y-auto space-y-2">
-                                    {employees.map(e => {
-                                        const isActive = localAttendance[e.id] ? localAttendance[e.id].active : e.active;
-                                        return (
-                                            <div key={e.id} className="flex justify-between items-center p-3 bg-gray-50 rounded-lg">
-                                                <span className="font-medium text-lg">{e.name}</span>
-                                                <button
-                                                    onClick={() => handleLocalToggle(e.id)}
-                                                    className={`px-4 py-2 rounded-lg font-bold ${isActive ? 'bg-green-100 text-green-700 border border-green-300' : 'bg-red-100 text-red-700 border border-red-300'}`}
-                                                >
-                                                    {isActive ? 'PRESENTE' : 'AUSENTE'}
-                                                </button>
+                        {showAttendance && (() => {
+                            const presentWashers = employees.filter(e => localAttendance[e.id]?.active && isWasherRole(e)).map(e => e.name);
+                            const paired = new Set(localPairs.flat());
+                            const unpaired = presentWashers.filter(n => !paired.has(n));
+                            const savedArr = todayAttendance?.arrivals || {};
+                            return (
+                                <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-50 p-3">
+                                    <div className="bg-white rounded-2xl shadow-2xl w-full max-w-xl max-h-[92vh] flex flex-col">
+                                        <div className="p-4 border-b flex items-center justify-between">
+                                            <h3 className="font-bold text-lg text-gray-800 flex items-center gap-2"><UserCheck /> Asistencia</h3>
+                                            <button onClick={() => setShowAttendance(false)} title="Cerrar" className="p-1 text-gray-400 hover:text-gray-600"><X size={22} /></button>
+                                        </div>
+                                        <div className="overflow-y-auto p-4 space-y-5">
+                                            <div className="space-y-2">
+                                                {employees.map(e => {
+                                                    const isActive = !!localAttendance[e.id]?.active;
+                                                    const saved = savedArr[e.name];
+                                                    const savedAt = saved?.recordedAt?.toDate ? saved.recordedAt.toDate() : null;
+                                                    return (
+                                                        <div key={e.id} className={`flex flex-wrap items-center gap-2 p-2.5 rounded-lg ${isActive ? 'bg-green-50' : 'bg-gray-50'}`}>
+                                                            <div className="flex-1 min-w-[45%]">
+                                                                <div className="font-medium leading-tight">{e.name}</div>
+                                                                {isActive && saved?.time === localArrivals[e.name] && savedAt && <div className="text-xs text-gray-500">registrado {savedAt.toLocaleTimeString('es-MX', { hour: 'numeric', minute: '2-digit' })}</div>}
+                                                            </div>
+                                                            <div className="ml-auto flex items-center gap-2 shrink-0">
+                                                                {isActive && <input type="time" aria-label={`Llegada de ${e.name}`} value={localArrivals[e.name] || ''} onChange={ev => setLocalArrivals(prev => ({ ...prev, [e.name]: ev.target.value }))} className="border rounded-lg px-2 py-1.5 font-bold w-36" />}
+                                                                <button onClick={() => handleLocalToggle(e.id)} className={`w-24 sm:w-28 px-1 py-2 rounded-lg font-bold text-sm ${isActive ? 'bg-green-100 text-green-700 border border-green-300' : 'bg-red-100 text-red-700 border border-red-300'}`}>
+                                                                    {isActive ? 'PRESENTE' : 'AUSENTE'}
+                                                                </button>
+                                                            </div>
+                                                        </div>
+                                                    );
+                                                })}
                                             </div>
-                                        );
-                                    })}
+                                            <div className="border-t pt-4 space-y-3">
+                                                <div className="font-bold text-gray-700">Parejas</div>
+                                                {localPairs.length > 0 && (
+                                                    <div className="flex flex-wrap gap-2">
+                                                        {localPairs.map((p, i) => (
+                                                            <span key={p.join('|')} className="inline-flex items-center gap-2 bg-blue-50 border border-blue-200 text-blue-800 rounded-lg pl-3 pr-1 py-1 text-sm font-bold">
+                                                                {p.join(' + ')}
+                                                                <button onClick={() => setLocalPairs(prev => prev.filter((_, j) => j !== i))} title="Quitar pareja" className="p-1 text-blue-400 hover:text-blue-700"><X size={16} /></button>
+                                                            </span>
+                                                        ))}
+                                                    </div>
+                                                )}
+                                                {unpaired.length > 0 ? (
+                                                    <>
+                                                        <div className="grid grid-cols-2 gap-2">
+                                                            {unpaired.map(n => (
+                                                                <button key={n} onClick={() => setPairDraft(prev => prev.includes(n) ? prev.filter(x => x !== n) : prev.length < 3 ? [...prev, n] : prev)}
+                                                                    className={`p-2 rounded-lg border-2 text-sm font-medium text-left ${pairDraft.includes(n) ? 'bg-blue-100 border-blue-600 text-blue-800' : 'border-gray-200 hover:bg-gray-50'}`}>{n}</button>
+                                                            ))}
+                                                        </div>
+                                                        <button onClick={() => { setLocalPairs(prev => [...prev, pairDraft]); setPairDraft([]); }} disabled={pairDraft.length < 2}
+                                                            className="w-full py-2 rounded-lg font-bold bg-blue-600 text-white disabled:bg-gray-200 disabled:text-gray-400">Agregar pareja{pairDraft.length >= 2 ? ` (${pairDraft.length})` : ''}</button>
+                                                    </>
+                                                ) : presentWashers.length === 0 && <div className="text-sm text-gray-400">Marca primero quién llegó.</div>}
+                                            </div>
+                                        </div>
+                                        <div className="p-4 border-t flex gap-2">
+                                            <Button onClick={() => setShowAttendance(false)} variant="secondary" className="flex-1">Cerrar</Button>
+                                            <Button onClick={handleSaveAttendance} variant="success" className="flex-1" disabled={savingAttendance}>{savingAttendance ? <Loader2 className="w-4 h-4 animate-spin" /> : <><Upload size={18} className="mr-2" /> Guardar</>}</Button>
+                                        </div>
+                                    </div>
                                 </div>
-                            </Modal>
-                        )}
+                            );
+                        })()}
 
                         {showExpense && (
                             <Modal title="Registrar Gasto" icon={TrendingDown} onClose={() => { setShowExpense(false); setExpAjeno(false); }} footer={<div className="flex gap-3"><Button onClick={() => { setShowExpense(false); setExpAjeno(false); }} variant="secondary" className="flex-1">Cancelar</Button><Button onClick={handleAddExpense} variant="danger" className="flex-1">Registrar</Button></div>}>
@@ -4940,6 +5059,72 @@ Firma: __________________
             setTimeout(() => URL.revokeObjectURL(url), 1000);
         };
 
+        // Admin: asistencia de un día en vivo (hora de llegada que escribió Caja, cuándo la registró y parejas)
+        const AdminAsistenciaDia = () => {
+            const { db, employees } = useContext(AppContext);
+            const [date, setDate] = useState(() => getLocalDateStr());
+            const [att, setAtt] = useState(undefined);
+            useEffect(() => {
+                setAtt(undefined);
+                const unsub = onSnapshot(doc(db, "attendance", date),
+                    (snap) => setAtt(snap.exists() ? snap.data({ serverTimestamps: 'estimate' }) : null),
+                    (e) => { console.error('Asistencia del día:', e); setAtt(null); });
+                return () => unsub();
+            }, [date]);
+            const recs = att?.records || {};
+            const arrivals = att?.arrivals || {};
+            const pairs = attendancePairs(att);
+            const names = [...new Set([...employees.map(e => e.name), ...Object.keys(recs)])];
+            const roleOf = (n) => employees.find(e => e.name === n)?.role;
+            const rows = names.map(n => {
+                const a = arrivals[n];
+                const at = a?.recordedAt?.toDate ? a.recordedAt.toDate() : null;
+                let lag = null;
+                if (a?.time && at) {
+                    const [h, m] = a.time.split(':').map(Number);
+                    const [y, mo, d] = date.split('-').map(Number);
+                    lag = Math.round((at - new Date(y, mo - 1, d, h, m)) / 60000);
+                }
+                const partner = pairs.find(p => p.includes(n));
+                return { n, state: recs[n] === true ? 'P' : recs[n] === false ? 'A' : null, time: a?.time || '', at, lag, partner: partner ? partner.filter(x => x !== n) : [], role: roleOf(n) };
+            }).filter(r => r.state || employees.some(e => e.name === r.n))
+              .sort((x, y) => (x.state === 'P' ? 0 : x.state === 'A' ? 1 : 2) - (y.state === 'P' ? 0 : y.state === 'A' ? 1 : 2) || (x.time || '99').localeCompare(y.time || '99') || x.n.localeCompare(y.n));
+            const fmtLag = (m) => m >= 60 ? `+${Math.floor(m / 60)} h ${m % 60} min` : `+${m} min`;
+            const presentCount = rows.filter(r => r.state === 'P').length, absentCount = rows.filter(r => r.state === 'A').length;
+            return (
+                <div className="bg-white rounded-xl shadow-sm border border-gray-200 overflow-hidden max-w-3xl mx-auto">
+                    <div className="p-4 bg-gray-50 border-b flex flex-wrap items-center justify-between gap-2">
+                        <div className="font-bold text-gray-700 flex items-center gap-2"><UserCheck size={18} /> Asistencia del día</div>
+                        <input type="date" value={date} max={getLocalDateStr()} onChange={e => e.target.value && setDate(e.target.value)} className="border rounded-lg px-2 py-1 text-sm font-bold" />
+                    </div>
+                    {att === undefined ? (
+                        <div className="flex items-center justify-center p-8 text-gray-500 gap-2"><Loader2 className="animate-spin" size={18} /> Cargando...</div>
+                    ) : att === null ? (
+                        <div className="p-6 text-center text-gray-500">Caja no ha tomado asistencia este día.</div>
+                    ) : (
+                        <>
+                            <div className="px-4 py-2 text-sm text-gray-600 border-b">{presentCount} presentes · {absentCount} faltas{pairs.length ? ` · ${pairs.length} parejas` : ''}</div>
+                            <div className="overflow-x-auto">
+                                <table className="w-full text-sm">
+                                    <thead className="bg-gray-50 text-gray-600"><tr><th className="p-2 text-left">Empleado</th><th className="p-2 text-left">Llegó</th><th className="p-2 text-left">Registrado</th><th className="p-2 text-left">Pareja</th></tr></thead>
+                                    <tbody>
+                                        {rows.map(r => (
+                                            <tr key={r.n} className={`border-t ${r.state === 'A' ? 'bg-red-50/50' : ''}`}>
+                                                <td className="p-2 font-bold text-gray-800">{r.n}{r.role === 'SUPERVISOR' ? <span className="ml-1 text-xs font-normal text-gray-500">supervisor</span> : r.role === 'BOLERO' ? <span className="ml-1 text-xs font-normal text-gray-500">bolero</span> : null}</td>
+                                                <td className="p-2 whitespace-nowrap">{r.state === 'P' ? (r.time ? <span className="font-bold">{fmtHora(r.time)}</span> : <span className="text-green-700">Presente</span>) : r.state === 'A' ? <span className="font-bold text-red-600">Faltó</span> : <span className="text-gray-400">Sin registrar</span>}</td>
+                                                <td className="p-2 whitespace-nowrap text-gray-600">{r.at ? <>{r.at.toLocaleTimeString('es-MX', { hour: 'numeric', minute: '2-digit' })}{getLocalDateStr(r.at) !== date ? ` (${r.at.toLocaleDateString('es-MX', { day: 'numeric', month: 'short' })})` : ''}{r.lag != null && r.lag > 15 ? <span className="ml-1 text-xs text-amber-700">{fmtLag(r.lag)}</span> : null}</> : '—'}</td>
+                                                <td className="p-2 text-gray-600">{r.partner.join(', ') || ''}</td>
+                                            </tr>
+                                        ))}
+                                    </tbody>
+                                </table>
+                            </div>
+                        </>
+                    )}
+                </div>
+            );
+        };
+
         const AdminAsistencia = () => {
             const { db } = useContext(AppContext);
             const [reportMonth, setReportMonth] = useState(new Date().toISOString().slice(0, 7));
@@ -4990,6 +5175,7 @@ Firma: __________________
 
             return (
                 <div className="space-y-6">
+                <AdminAsistenciaDia />
                 <div className="bg-white p-6 rounded-xl shadow-sm border border-gray-200 max-w-lg mx-auto">
                     <h3 className="font-bold mb-4 text-gray-800 flex items-center"><Calendar className="mr-2" /> Reporte de Asistencia</h3>
                     <div className="mb-4"><label className="block text-sm font-bold text-gray-600 mb-2">Mes</label><input type="month" value={reportMonth} onChange={e => setReportMonth(e.target.value)} className="border p-3 rounded-lg w-full text-lg" /></div>
