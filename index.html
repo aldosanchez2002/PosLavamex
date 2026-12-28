@@ -6179,7 +6179,7 @@ Firma: __________________
                                             <tr key={pk.id} className="border-t">
                                                 <td className="p-2">{fmtDT(pk.timestamp)}{pk.note ? <div className="text-xs text-gray-500">{pk.note}</div> : null}</td>
                                                 <td className="p-2 text-right">{pk.expectedMxn == null ? <span className="text-gray-400">inicial</span> : formatCurrency(pk.expectedMxn)}</td>
-                                                <td className="p-2 text-right font-bold">{formatCurrency(pk.countedMxn || 0)}{pk.countedUsd ? <div className="text-xs font-normal text-gray-500">{fmtUsd(pk.countedUsd)}</div> : null}</td>
+                                                <td className="p-2 text-right font-bold">{pk.countedMxn == null && pk.countedUsd == null ? <span className="font-normal text-gray-400">sin conteo</span> : <>{formatCurrency(pk.countedMxn || 0)}{pk.countedUsd ? <div className="text-xs font-normal text-gray-500">{fmtUsd(pk.countedUsd)}</div> : null}</>}</td>
                                                 <td className={`p-2 text-right font-bold ${dm == null ? 'text-gray-400' : Math.abs(dm) < 1 ? 'text-green-600' : 'text-red-600'}`}>{dm == null ? '—' : `${dm > 0 ? '+' : ''}${formatCurrency(dm)}`}</td>
                                             </tr>
                                         );
