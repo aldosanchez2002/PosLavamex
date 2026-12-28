@@ -54,6 +54,21 @@
         const db = getFirestore(app);
 
         // --- Helpers ---
+        // Hora de Ciudad Juárez sin importar la zona de la computadora: cada instante se convierte
+        // a una fecha cuyos campos locales (getHours, getDay, getMonth...) son los de Juárez.
+        const APP_TZ = (() => {
+            for (const tz of ['America/Ciudad_Juarez', 'America/Denver']) {
+                try { new Intl.DateTimeFormat('en-US', { timeZone: tz }); return tz; } catch (e) { }
+            }
+            return undefined;
+        })();
+        const _tzFmt = new Intl.DateTimeFormat('en-US', { timeZone: APP_TZ, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' });
+        const juarezLocal = (date) => {
+            const o = {};
+            _tzFmt.formatToParts(date).forEach(p => { o[p.type] = p.value; });
+            return new Date(+o.year, +o.month - 1, +o.day, (+o.hour) % 24, +o.minute, +o.second, date.getMilliseconds());
+        };
+        const tsLocal = (ts) => ts?.toDate ? juarezLocal(ts.toDate()) : juarezLocal(new Date());
         const fmtMin = (m) => { const r = Math.round(m || 0); return r < 60 ? `${r} min` : `${Math.floor(r / 60)} h ${String(r % 60).padStart(2, '0')}`; };
         const formatCurrency = (val) => new Intl.NumberFormat('es-MX', { style: 'currency', currency: 'MXN' }).format(val);
         // Para las tarjetas de resumen: redondeado al peso, sin centavos.
@@ -189,7 +204,7 @@
 
         const CustomDateRangePicker = ({ startDate, endDate, setStartDate, setEndDate }) => {
             const [isOpen, setIsOpen] = useState(false);
-            const [viewDate, setViewDate] = useState(new Date());
+            const [viewDate, setViewDate] = useState(juarezLocal(new Date()));
             const [hoverDateStr, setHoverDateStr] = useState(null);
             const pickerRef = useRef(null);
 
@@ -350,8 +365,8 @@
 
             // Filter State
             const [dateFilterType, setDateFilterType] = useState('MONTH');
-            const [selectedMonth, setSelectedMonth] = useState(new Date().getMonth());
-            const [selectedYear, setSelectedYear] = useState(new Date().getFullYear());
+            const [selectedMonth, setSelectedMonth] = useState(juarezLocal(new Date()).getMonth());
+            const [selectedYear, setSelectedYear] = useState(juarezLocal(new Date()).getFullYear());
             const [startDate, setStartDate] = useState('');
             const [endDate, setEndDate] = useState('');
 
@@ -372,19 +387,19 @@
 
                         const [tSnap, eSnap, beSnap, ccSnap, empSnap, attSnap, dedSnap, nomSnap] = await Promise.all([ticketsPromise, expensesPromise, bizExpPromise, cashCountsPromise, empPromise, attendancePromise, deductionsPromise, nominasPromise]);
 
-                        setTickets(tSnap.docs.map(d => { const date = d.data().timestamp?.toDate() || new Date(); return { id: d.id, ...d.data(), date, paidDate: d.data().paidAt?.toDate() || date }; }).filter(t => t.status === 'PAID' || t.status === 'ARCHIVED'));
+                        setTickets(tSnap.docs.map(d => { const date = tsLocal(d.data().timestamp); return { id: d.id, ...d.data(), date, paidDate: d.data().paidAt?.toDate ? tsLocal(d.data().paidAt) : date }; }).filter(t => t.status === 'PAID' || t.status === 'ARCHIVED'));
                         setNominas(nomSnap.docs.map(d => d.data()).filter(n => n.status === 'SENT'));
                         // Gastos de caja pueden traer una parte en USD: se convierte a MXN con el tipo de cambio guardado en el gasto.
                         setExpenses(eSnap.docs.map(d => {
                             const data = d.data();
                             const amount = (data.amount || 0) + (data.amountUsd || 0) * (data.rate || 18.10);
-                            return { id: d.id, ...data, amount, date: data.timestamp?.toDate() || new Date() };
+                            return { id: d.id, ...data, amount, date: tsLocal(data.timestamp) };
                         }).filter(e => e.status === 'APPROVED'));
-                        setBizExpenses(beSnap.docs.map(d => ({ id: d.id, ...d.data(), date: d.data().timestamp?.toDate() || new Date() })));
-                        setCashCounts(ccSnap.docs.map(d => ({ id: d.id, ...d.data(), date: d.data().timestamp?.toDate() || new Date() })));
+                        setBizExpenses(beSnap.docs.map(d => ({ id: d.id, ...d.data(), date: tsLocal(d.data().timestamp) })));
+                        setCashCounts(ccSnap.docs.map(d => ({ id: d.id, ...d.data(), date: tsLocal(d.data().timestamp) })));
                         setEmployees(empSnap.docs.map(d => ({ id: d.id, ...d.data() })));
                         setAttendance(attSnap.docs.map(d => ({ id: d.id, ...d.data() })));
-                        setDeductions(dedSnap.docs.map(d => ({ id: d.id, ...d.data(), date: d.data().timestamp?.toDate() || new Date() })).filter(d => d.status !== 'REJECTED'));
+                        setDeductions(dedSnap.docs.map(d => ({ id: d.id, ...d.data(), date: tsLocal(d.data().timestamp) })).filter(d => d.status !== 'REJECTED'));
 
                     } catch (err) {
                         console.error(err);
@@ -397,7 +412,7 @@
             }, [isAuthenticated]);
 
             const availableYears = useMemo(() => {
-                if (!tickets.length) return [new Date().getFullYear()];
+                if (!tickets.length) return [juarezLocal(new Date()).getFullYear()];
                 const years = new Set(tickets.map(t => t.date.getFullYear()));
                 return Array.from(years).sort((a, b) => b - a);
             }, [tickets]);
@@ -765,10 +780,7 @@
 
                 // --- 5. Peak Hours ---
                 const fmtHour = (h) => h === 0 ? '12am' : h < 12 ? `${h}am` : h === 12 ? '12pm' : `${h - 12}pm`;
-                const getJuarezHour = (date) => {
-                    const h = parseInt(new Intl.DateTimeFormat('en-US', { timeZone: 'America/Ciudad_Juarez', hour: 'numeric', hour12: false }).format(date), 10);
-                    return isNaN(h) || h === 24 ? 0 : h;
-                };
+                const getJuarezHour = (date) => date.getHours(); // las fechas ya vienen en hora de Juárez
                 const hourlyBuckets = Array.from({ length: 24 }, (_, h) => ({ hour: fmtHour(h), tickets: 0, revenue: 0 }));
                 fTickets.forEach(t => {
                     const b = hourlyBuckets[getJuarezHour(t.date)];
@@ -790,7 +802,7 @@
                 const addTo = (key, row) => (waitGroups[key] = waitGroups[key] || []).push(row);
                 fTickets.forEach(t => {
                     if (!t.service || t.paymentDetails?.method === 'CORTESIA') return;
-                    const paid = t.paidAt?.toDate ? t.paidAt.toDate() : null;
+                    const paid = t.paidAt?.toDate ? t.paidDate : null;
                     if (!paid) return;
                     const m = (paid - t.date) / 60000;
                     if (m < 0) return;
@@ -845,7 +857,7 @@
                 // Revenue vs staff per day (scatter: each point = one day)
                 const chartRevenueVsStaff = [];
                 attendance.forEach(dayRecord => {
-                    const dateObj = new Date((dayRecord.date || dayRecord.id) + 'T12:00:00');
+                    const dateObj = (([y, m, d]) => new Date(y, m - 1, d, 12))((dayRecord.date || dayRecord.id).split('-').map(Number));
                     if (!filterDate({ date: dateObj })) return;
                     const dateKey = dayRecord.date || dayRecord.id;
                     const empCount = Object.values(dayRecord.records || {}).filter(Boolean).length;

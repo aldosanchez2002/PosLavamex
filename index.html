@@ -473,27 +473,82 @@
         const SESSION_KEY = 'lavamex_session';
         const IDLE_LIMIT_MIN = { ADMIN: 45, CASHIER: 45 };
 
-        const getLocalDateStr = (d = new Date()) => {
-            const y = d.getFullYear();
-            const m = String(d.getMonth() + 1).padStart(2, '0');
-            const day = String(d.getDate()).padStart(2, '0');
-            return `${y}-${m}-${day}`;
+        // ===== Hora de Ciudad Juárez y reloj del servidor =====
+        // Toda la app usa la hora de Juárez, sin importar la zona horaria de la tablet, y "ahora"
+        // se corrige con el reloj del servidor. Lo que se guarda lleva serverTimestamp().
+        const APP_TZ = (() => {
+            for (const tz of ['America/Ciudad_Juarez', 'America/Denver']) {
+                try { new Intl.DateTimeFormat('en-US', { timeZone: tz }); return tz; } catch (e) { }
+            }
+            return undefined;
+        })();
+        let serverOffsetMs = 0;
+        const appNowMs = () => Date.now() + serverOffsetMs;
+        const appNow = () => new Date(appNowMs());
+        // La hora del servidor viene en el encabezado Date de la propia página (precisión de 1 s)
+        const syncServerClock = async () => {
+            try {
+                const t0 = Date.now();
+                const r = await fetch(location.href.split('#')[0], { method: 'HEAD', cache: 'no-store' });
+                const t1 = Date.now();
+                const server = Date.parse(r.headers.get('date') || '');
+                if (isNaN(server)) return;
+                const off = server + 500 - (t0 + t1) / 2;
+                serverOffsetMs = Math.abs(off) > 30000 ? off : 0;
+            } catch (e) { /* sin red o abierto como archivo: se usa el reloj de la tablet */ }
+        };
+        const _tzFmt = new Intl.DateTimeFormat('en-US', { timeZone: APP_TZ, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23', weekday: 'short' });
+        const WEEKDAYS_EN = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+        // Partes de la fecha/hora de Juárez de un instante: { y, m (1-12), d, h, mi, s, wd (0 = domingo) }
+        const tzParts = (date) => {
+            const o = {};
+            _tzFmt.formatToParts(date).forEach(p => { o[p.type] = p.value; });
+            return { y: +o.year, m: +o.month, d: +o.day, h: (+o.hour) % 24, mi: +o.minute, s: +o.second, wd: WEEKDAYS_EN.indexOf(o.weekday) };
+        };
+        const tzOffsetMs = (date) => { const p = tzParts(date); return Date.UTC(p.y, p.m - 1, p.d, p.h, p.mi, p.s) - Math.floor(date.getTime() / 1000) * 1000; };
+        // Instante que corresponde a una hora "de pared" en Juárez
+        const tzDate = (y, m, d, h = 0, mi = 0, sec = 0, ms = 0) => {
+            const guess = Date.UTC(y, m - 1, d, h, mi, sec, ms);
+            let t = guess - tzOffsetMs(new Date(guess));
+            t = guess - tzOffsetMs(new Date(t));
+            return new Date(t);
+        };
+        const splitDateStr = (str) => str.split('-').map(Number);
+        // Inicio (00:00) y fin (23:59:59.999) de un día "AAAA-MM-DD" en Juárez
+        const dayStart = (str) => { const [y, m, d] = splitDateStr(str); return tzDate(y, m, d); };
+        const dayEnd = (str) => { const [y, m, d] = splitDateStr(str); return new Date(tzDate(y, m, d + 1).getTime() - 1); };
+        // Aritmética de calendario sobre "AAAA-MM-DD" (sin zonas horarias)
+        const addDaysStr = (str, n) => { const [y, m, d] = splitDateStr(str); return new Date(Date.UTC(y, m - 1, d + n)).toISOString().slice(0, 10); };
+        const addMonthStr = (ym, n) => { const [y, m] = splitDateStr(ym); return new Date(Date.UTC(y, m - 1 + n, 1)).toISOString().slice(0, 7); };
+        const weekdayOfStr = (str) => { const [y, m, d] = splitDateStr(str); return new Date(Date.UTC(y, m - 1, d)).getUTCDay(); };
+        // Las fechas en pantalla y PDF salen en hora de Juárez salvo que se pida otra zona
+        {
+            const NativeDTF = Intl.DateTimeFormat;
+            const DTF = function (locale, opts) { return new NativeDTF(locale, opts && opts.timeZone ? opts : { ...(opts || {}), timeZone: APP_TZ }); };
+            DTF.prototype = NativeDTF.prototype;
+            DTF.supportedLocalesOf = NativeDTF.supportedLocalesOf.bind(NativeDTF);
+            Intl.DateTimeFormat = DTF;
+        }
+        ['toLocaleString', 'toLocaleDateString', 'toLocaleTimeString'].forEach(fn => {
+            const orig = Date.prototype[fn];
+            Date.prototype[fn] = function (locale, opts) { return orig.call(this, locale, opts && opts.timeZone ? opts : { ...(opts || {}), timeZone: APP_TZ }); };
+        });
+
+        const getLocalDateStr = (d = appNow()) => {
+            const p = tzParts(d);
+            return `${p.y}-${String(p.m).padStart(2, '0')}-${String(p.d).padStart(2, '0')}`;
         };
 
         const mapSnap = (snap, extraDateFields = []) => snap.docs.map(d => {
             const data = d.data();
             return {
                 id: d.id, ...data,
-                timestamp: data.timestamp?.toDate() || new Date(),
+                timestamp: data.timestamp?.toDate() || appNow(),
                 ...Object.fromEntries(extraDateFields.map(f => [f, data[f]?.toDate() || null]))
             };
         });
 
-        const getMonthStr = (d = new Date()) => {
-            const y = d.getFullYear();
-            const m = String(d.getMonth() + 1).padStart(2, '0');
-            return `${y}-${m}`;
-        };
+        const getMonthStr = (d = appNow()) => getLocalDateStr(d).slice(0, 7);
 
         const computeCorteTotals = (tickets, expenses, drops, cashIns, startDateObj, getOpeningCash, exRate) => {
             let revenueCard = 0;
@@ -564,33 +619,23 @@
             };
         };
 
-        const getDefaultPayPeriod = (now = new Date()) => {
-            const dayOfWeek = now.getDay(); // 0 = Sun, 1 = Mon, ..., 6 = Sat
-            const diffToSaturday = dayOfWeek === 6 ? 0 : dayOfWeek + 1;
-
-            const start = new Date(now);
-            start.setDate(now.getDate() - diffToSaturday);
-            start.setHours(0, 0, 0, 0); // anchor to midnight so time-of-day never affects the result
-
-            const end = new Date(start);
-            end.setDate(start.getDate() + 6);
-            end.setHours(23, 59, 59, 999);
-
-            return {
-                start: getLocalDateStr(start),
-                end: getLocalDateStr(end)
-            };
+        // Semana de pago sábado–viernes que contiene el día (en Juárez) del instante dado
+        const getDefaultPayPeriod = (now = appNow()) => {
+            const today = getLocalDateStr(now);
+            const dayOfWeek = weekdayOfStr(today); // 0 = dom ... 6 = sáb
+            const start = addDaysStr(today, -(dayOfWeek === 6 ? 0 : dayOfWeek + 1));
+            return { start, end: addDaysStr(start, 6) };
         };
 
         // Nómina: el sábado y el domingo se abre la semana que acaba de terminar (la que se paga el domingo)
-        const getNominaDefaultPeriod = () => { const d = new Date(); d.setDate(d.getDate() - 2); return getDefaultPayPeriod(d); };
+        const getNominaDefaultPeriod = () => getDefaultPayPeriod(new Date(appNowMs() - 2 * 864e5));
 
         // Nóminas mandadas a Caja (colección "nominas", un doc por periodo)
         const NOMINA_CAJA_MS = 2 * 24 * 60 * 60 * 1000;
         // Asistencia: hora de llegada ("HH:MM") y parejas de lavadores del día
         const isWasherRole = (e) => e.role !== 'BOLERO' && e.role !== 'SUPERVISOR';
-        const nowHHMM = () => { const d = new Date(); return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; };
-        const fmtHora = (hhmm) => { if (!hhmm) return '—'; const [h, m] = hhmm.split(':').map(Number); return new Date(2000, 0, 1, h, m).toLocaleTimeString('es-MX', { hour: 'numeric', minute: '2-digit' }); };
+        const nowHHMM = () => { const p = tzParts(appNow()); return `${String(p.h).padStart(2, '0')}:${String(p.mi).padStart(2, '0')}`; };
+        const fmtHora = (hhmm) => { if (!hhmm) return '—'; const [h, m] = hhmm.split(':').map(Number); return new Date(Date.UTC(2000, 0, 1, h, m)).toLocaleTimeString('es-MX', { hour: 'numeric', minute: '2-digit', timeZone: 'UTC' }); };
         const attendancePairs = (att) => (att?.pairs || []).map(p => p?.washers || []).filter(p => p.length >= 2);
         const sameMembers = (a, b) => a.length === b.length && a.every(x => b.includes(x)); // en Caja solo se ve lo mandado en los últimos 2 días
         const nominaDocId = (start, end) => `${start}_${end}`;
@@ -607,22 +652,13 @@
         const nominaIsOpen = (n, key) => !nominaIsPaid(n, key) && !nominaIsUnclaimed(n, key);
         // Filas que se entregan en Caja: solo quien tiene algo que cobrar
         // Hora en Ciudad Juárez (America/Denver en navegadores sin la zona nueva)
-        const juarezHour = (d = new Date()) => {
-            for (const timeZone of ['America/Ciudad_Juarez', 'America/Denver']) {
-                try { return parseInt(new Intl.DateTimeFormat('en-US', { timeZone, hour: 'numeric', hourCycle: 'h23' }).format(d), 10); } catch (e) { }
-            }
-            return d.getHours();
-        };
+        const juarezHour = (d = appNow()) => tzParts(d).h;
         const nominaCashRows = (n) => (n?.rows || []).filter(r => r.net > 0);
 
-        // Counts non-Tuesday days in [startStr, endStr] inclusive.
-        // Uses noon to avoid DST boundary issues (DST shifts happen at 2am).
+        // Días sin martes en [startStr, endStr] inclusive (calendario puro, sin zona horaria)
         const countWorkdays = (startStr, endStr) => {
-            const end = new Date(endStr + 'T12:00:00');
             let count = 0;
-            for (let d = new Date(startStr + 'T12:00:00'); d <= end; d = new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1, 12)) {
-                if (d.getDay() !== 2) count++;
-            }
+            for (let d = startStr; d <= endStr; d = addDaysStr(d, 1)) if (weekdayOfStr(d) !== 2) count++;
             return count;
         };
 
@@ -856,7 +892,7 @@ getMultiReceiptHtml: (tickets, payment, snackPrice) => {
                     payment.mxn > 0 ? `$${payment.mxn.toFixed(2)} MXN` : null
                 ].filter(Boolean).join(' / ');
                 const combinedTotal = tickets.reduce((s, t) => s + t.price, 0);
-                const dateStr = new Intl.DateTimeFormat('es-MX', { day: 'numeric', month: 'long', year: 'numeric' }).format(new Date());
+                const dateStr = new Intl.DateTimeFormat('es-MX', { day: 'numeric', month: 'long', year: 'numeric' }).format(appNow());
 
                 const pad = (label, value, width = 32) => {
                     const line = `${label} $${value}`;
@@ -916,7 +952,7 @@ RFC. CACN760904AN7
 --------------------------------
 Ticket: #${shortId}
 ${ticket.vehicleDesc ? ticket.vehicleDesc.toUpperCase() : ''}
-Fecha: ${new Intl.DateTimeFormat('es-MX', { day: 'numeric', month: 'long', year: 'numeric' }).format(new Date())}
+Fecha: ${new Intl.DateTimeFormat('es-MX', { day: 'numeric', month: 'long', year: 'numeric' }).format(appNow())}
 Metodo: ${payment.method === 'CARD' ? 'TARJETA' : 'EFECTIVO'}
 --------------------------------
 ${ticket.service ? `${ticket.service.label} $${ticket.basePrice || 0}` : ''}
@@ -997,7 +1033,7 @@ Firma: __________________
                             doc.setTextColor(100, 100, 100);
                             p.datesWorked.sort().forEach(dateStr => {
                                 curY += 4;
-                                const dObj = new Date(dateStr + 'T00:00:00');
+                                const dObj = dayStart(dateStr);
                                 const formattedDate = new Intl.DateTimeFormat('es-MX', { weekday: 'long', day: '2-digit', month: 'long', year: 'numeric' }).format(dObj);
                                 const displayDate = formattedDate.charAt(0).toUpperCase() + formattedDate.slice(1);
                                 doc.text(`  - ${displayDate}`, 14, curY);
@@ -1651,8 +1687,7 @@ Firma: __________________
                 );
                 const unsubT = onSnapshot(qPending, (snap) => setTickets(mapSnap(snap, ['paidAt'])));
 
-                const todayStart = new Date();
-                todayStart.setHours(0, 0, 0, 0);
+                const todayStart = dayStart(getLocalDateStr());
                 getDocs(query(
                     collection(db, "tickets"),
                     where("status", "==", "PAID"),
@@ -1660,9 +1695,7 @@ Firma: __________________
                     orderBy("paidAt", "desc")
                 )).then(snap => setHistory(mapSnap(snap, ['paidAt'])));
 
-                const sixtyDaysAgo = new Date();
-                sixtyDaysAgo.setDate(sixtyDaysAgo.getDate() - 60);
-                sixtyDaysAgo.setHours(0, 0, 0, 0);
+                const sixtyDaysAgo = dayStart(addDaysStr(getLocalDateStr(), -60));
 
                 const unsubD = onSnapshot(query(collection(db, "deductions"), where("timestamp", ">=", sixtyDaysAgo), orderBy("timestamp", "desc")), (snap) => setDeductions(mapSnap(snap)));
                 const unsubE = onSnapshot(query(collection(db, "expenses"), where("timestamp", ">=", sixtyDaysAgo), orderBy("timestamp", "desc")), (snap) => setExpenses(mapSnap(snap)));
@@ -1847,7 +1880,7 @@ Firma: __________________
             });
 
             const addCashDrop = (amountMxn, amountUsd) => handleDbAction(async () => {
-                const timestamp = new Date();
+                const timestamp = appNow();
                 const uniqueSuffix = Math.random().toString(36).substring(2, 6).toUpperCase();
                 const code = `DROP-${uniqueSuffix}`;
 
@@ -2275,10 +2308,10 @@ Firma: __________________
             if (value) {
                 try {
                     if (type === 'month') {
-                        const d = new Date(value + '-01T00:00:00');
+                        const d = dayStart(value + '-01');
                         formatted = new Intl.DateTimeFormat('es-MX', { month: 'long', year: 'numeric' }).format(d);
                     } else {
-                        const d = new Date(value + 'T00:00:00');
+                        const d = dayStart(value);
                         formatted = new Intl.DateTimeFormat('es-MX', { weekday: 'short', day: '2-digit', month: 'short', year: 'numeric' }).format(d);
                     }
                 } catch (e) { }
@@ -2304,13 +2337,14 @@ Firma: __________________
         const CalendarRangeModal = ({ start, end, onSave, onClose }) => {
             const [s, setS] = useState(start);
             const [e, setE] = useState(end);
-            const [view, setView] = useState(new Date(start ? start + 'T00:00:00' : Date.now()));
+            // Mes que se ve: { y, m (0-11) }, calendario puro sin zona horaria
+            const [view, setView] = useState(() => { const [y, m] = splitDateStr(start || getLocalDateStr()); return { y, m: m - 1 }; });
 
-            const daysInMonth = new Date(view.getFullYear(), view.getMonth() + 1, 0).getDate();
-            const startOffset = new Date(view.getFullYear(), view.getMonth(), 1).getDay();
+            const daysInMonth = new Date(Date.UTC(view.y, view.m + 1, 0)).getUTCDate();
+            const startOffset = new Date(Date.UTC(view.y, view.m, 1)).getUTCDay();
 
             const handleDayClick = (day) => {
-                const clicked = `${view.getFullYear()}-${String(view.getMonth() + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+                const clicked = `${view.y}-${String(view.m + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
                 if (!s || (s && e)) { setS(clicked); setE(null); }
                 else {
                     if (clicked < s) { setS(clicked); }
@@ -2322,7 +2356,7 @@ Firma: __________________
                 let cells = [];
                 for (let i = 0; i < startOffset; i++) cells.push(<div key={`empty-${i}`} />);
                 for (let d = 1; d <= daysInMonth; d++) {
-                    const dateStr = `${view.getFullYear()}-${String(view.getMonth() + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+                    const dateStr = `${view.y}-${String(view.m + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
                     let isSel = dateStr === s || dateStr === e;
                     let inRange = s && e && dateStr > s && dateStr < e;
                     let classes = "p-2 text-center text-sm font-bold cursor-pointer rounded-full transition-colors ";
@@ -2335,9 +2369,9 @@ Firma: __________________
                 return cells;
             };
 
-            const prevMonth = () => setView(new Date(view.getFullYear(), view.getMonth() - 1, 1));
-            const nextMonth = () => setView(new Date(view.getFullYear(), view.getMonth() + 1, 1));
-            const monthName = new Intl.DateTimeFormat('es-MX', { month: 'long', year: 'numeric' }).format(view);
+            const prevMonth = () => setView(v => v.m === 0 ? { y: v.y - 1, m: 11 } : { y: v.y, m: v.m - 1 });
+            const nextMonth = () => setView(v => v.m === 11 ? { y: v.y + 1, m: 0 } : { y: v.y, m: v.m + 1 });
+            const monthName = new Intl.DateTimeFormat('es-MX', { month: 'long', year: 'numeric', timeZone: 'UTC' }).format(new Date(Date.UTC(view.y, view.m, 15)));
 
             return (
                 <Modal title="Seleccionar Rango" onClose={onClose} footer={
@@ -2368,7 +2402,7 @@ Firma: __________________
             const [isOpen, setIsOpen] = useState(false);
             const formatStr = (d) => {
                 if (!d) return "";
-                try { return new Intl.DateTimeFormat('es-MX', { day: '2-digit', month: 'short', year: 'numeric' }).format(new Date(d + 'T00:00:00')); } catch (err) { return d; }
+                try { return new Intl.DateTimeFormat('es-MX', { day: '2-digit', month: 'short', year: 'numeric' }).format(dayStart(d)); } catch (err) { return d; }
             };
             const text = start && end && start !== end ? `${formatStr(start)} - ${formatStr(end)}` : formatStr(start);
 
@@ -2985,7 +3019,7 @@ Firma: __________________
             const [nominaBusy, setNominaBusy] = useState(null);
             const [, setNominaClock] = useState(0);
             useEffect(() => {
-                const since = new Date(Date.now() - NOMINA_CAJA_MS);
+                const since = new Date(appNowMs() - NOMINA_CAJA_MS);
                 const unsub = onSnapshot(query(collection(db, "nominas"), where("sentAt", ">=", since)), (snap) => {
                     setCajaNominas(snap.docs.map(d => d.data({ serverTimestamps: 'estimate' })));
                 });
@@ -2993,7 +3027,7 @@ Firma: __________________
                 return () => { unsub(); clearInterval(timer); };
             }, []);
             const recentNominas = cajaNominas
-                .filter(n => n.status === 'SENT' && n.sentAt?.toDate && Date.now() - n.sentAt.toDate().getTime() <= NOMINA_CAJA_MS)
+                .filter(n => n.status === 'SENT' && n.sentAt?.toDate && appNowMs() - n.sentAt.toDate().getTime() <= NOMINA_CAJA_MS)
                 .sort((a, b) => b.start.localeCompare(a.start));
             const pendingNominas = recentNominas.filter(n => nominaCashRows(n).some(r => nominaIsOpen(n, r.key)));
             const pendingEnvelopes = pendingNominas.reduce((a, n) => a + nominaCashRows(n).filter(r => nominaIsOpen(n, r.key)).length, 0);
@@ -3163,7 +3197,7 @@ Firma: __________________
                     card: totalCard,
                     exchangeRate: exRate,
                     user: role,
-                    timestamp: new Date()
+                    timestamp: appNow()
                 });
 
                 if (role === 'ADMIN') {
@@ -3204,7 +3238,7 @@ Firma: __________________
 
             const calculateCurrentExpectedCash = () => {
                 const todayStr = getLocalDateStr();
-                const startOfToday = new Date(new Date().setHours(0, 0, 0, 0));
+                const startOfToday = dayStart(todayStr);
 
                 const allToday = history.concat(tickets).filter(t => t.status === 'PAID' && getLocalDateStr(t.paidAt || t.timestamp) === todayStr);
 
@@ -3967,8 +4001,8 @@ Firma: __________________
                 const fetchDeleted = async () => {
                     setIsFetchingDeleted(true);
                     try {
-                        const start = new Date(fromStr + 'T00:00:00');
-                        const end = new Date(toStr + 'T23:59:59.999');
+                        const start = dayStart(fromStr);
+                        const end = dayEnd(toStr);
                         const snap = await getDocs(query(
                             collection(db, "tickets"),
                             where("status", "==", "CANCELLED"),
@@ -3977,7 +4011,7 @@ Firma: __________________
                         ));
                         const filtered = snap.docs.map(d => ({
                             id: d.id, ...d.data(),
-                            timestamp: d.data().timestamp?.toDate() || new Date(),
+                            timestamp: d.data().timestamp?.toDate() || appNow(),
                             deletedAt: d.data().deletedAt?.toDate() || null
                         }));
                         filtered.sort((a, b) => b.timestamp - a.timestamp);
@@ -4005,8 +4039,8 @@ Firma: __________________
                 setIsFetchingPast(true);
                 setPastError(false);
                 setPastData(null);
-                const start = new Date(fromStr + 'T00:00:00');
-                const end = new Date(toStr + 'T23:59:59.999');
+                const start = dayStart(fromStr);
+                const end = dayEnd(toStr);
                 Promise.all([
                     getDocs(query(collection(db, "tickets"), where("status", "==", "PAID"), where("paidAt", ">=", start), where("paidAt", "<=", end), orderBy("paidAt", "desc"))),
                     getDocs(query(collection(db, "deductions"), where("timestamp", ">=", start), where("timestamp", "<=", end), orderBy("timestamp", "desc"))),
@@ -4015,8 +4049,8 @@ Firma: __________________
                     // Sin conexión, getDocs regresa una lista vacía del caché en vez de fallar
                     if (ticketsSnap.metadata.fromCache && ticketsSnap.empty) { setPastError(true); return; }
                     setPastData({
-                        tickets: ticketsSnap.docs.map(d => ({ id: d.id, ...d.data(), timestamp: d.data().timestamp?.toDate() || new Date(), paidAt: d.data().paidAt?.toDate() || null })),
-                        deductions: deducsSnap.docs.map(d => ({ id: d.id, ...d.data(), timestamp: d.data().timestamp?.toDate() || new Date() })),
+                        tickets: ticketsSnap.docs.map(d => ({ id: d.id, ...d.data(), timestamp: d.data().timestamp?.toDate() || appNow(), paidAt: d.data().paidAt?.toDate() || null })),
+                        deductions: deducsSnap.docs.map(d => ({ id: d.id, ...d.data(), timestamp: d.data().timestamp?.toDate() || appNow() })),
                     });
                 }).catch(e => {
                     console.error("Error fetching history:", e);
@@ -4206,11 +4240,8 @@ Firma: __________________
             const [historialData, setHistorialData] = useState(null);
 
             useEffect(() => {
-                const fourteenDaysAgo = new Date();
-                fourteenDaysAgo.setDate(fourteenDaysAgo.getDate() - 14);
-                fourteenDaysAgo.setHours(0, 0, 0, 0);
-                const todayStart = new Date();
-                todayStart.setHours(0, 0, 0, 0);
+                const fourteenDaysAgo = dayStart(addDaysStr(getLocalDateStr(), -14));
+                const todayStart = dayStart(getLocalDateStr());
                 Promise.all([
                     getDocs(query(collection(db, "tickets"), where("status", "==", "PAID"), where("paidAt", ">=", fourteenDaysAgo), where("paidAt", "<", todayStart), orderBy("paidAt", "asc"))),
                     getDocs(query(collection(db, "expenses"), where("timestamp", ">=", fourteenDaysAgo), where("timestamp", "<", todayStart), orderBy("timestamp", "asc"))),
@@ -4218,30 +4249,27 @@ Firma: __________________
                     getDocs(query(collection(db, "cash_ins"), where("timestamp", ">=", fourteenDaysAgo), where("timestamp", "<", todayStart), orderBy("timestamp", "asc"))),
                 ]).then(([ticketsSnap, expSnap, dropsSnap, insSnap]) => {
                     setHistorialData({
-                        tickets: ticketsSnap.docs.map(d => ({ id: d.id, ...d.data(), timestamp: d.data().timestamp?.toDate() || new Date(), paidAt: d.data().paidAt?.toDate() || null })),
-                        expenses: expSnap.docs.map(d => ({ id: d.id, ...d.data(), timestamp: d.data().timestamp?.toDate() || new Date() })),
-                        cashDrops: dropsSnap.docs.map(d => ({ id: d.id, ...d.data(), timestamp: d.data().timestamp?.toDate() || new Date() })),
-                        cashIns: insSnap.docs.map(d => ({ id: d.id, ...d.data(), timestamp: d.data().timestamp?.toDate() || new Date() })),
+                        tickets: ticketsSnap.docs.map(d => ({ id: d.id, ...d.data(), timestamp: d.data().timestamp?.toDate() || appNow(), paidAt: d.data().paidAt?.toDate() || null })),
+                        expenses: expSnap.docs.map(d => ({ id: d.id, ...d.data(), timestamp: d.data().timestamp?.toDate() || appNow() })),
+                        cashDrops: dropsSnap.docs.map(d => ({ id: d.id, ...d.data(), timestamp: d.data().timestamp?.toDate() || appNow() })),
+                        cashIns: insSnap.docs.map(d => ({ id: d.id, ...d.data(), timestamp: d.data().timestamp?.toDate() || appNow() })),
                     });
                 });
             }, []);
 
             useEffect(() => {
-                const sixtyDaysAgo = new Date();
-                sixtyDaysAgo.setDate(sixtyDaysAgo.getDate() - 60);
-                sixtyDaysAgo.setHours(0, 0, 0, 0);
+                const sixtyDaysAgo = dayStart(addDaysStr(getLocalDateStr(), -60));
 
                 let qStart, qEnd;
                 if (corteMode === 'DAY') {
-                    qStart = new Date(corteDate + 'T00:00:00');
-                    qEnd = new Date(corteDate + 'T23:59:59.999');
+                    qStart = dayStart(corteDate);
+                    qEnd = dayEnd(corteDate);
                 } else if (corteMode === 'MONTH') {
-                    qStart = new Date(corteMonth + '-01T00:00:00');
-                    const [y, m] = corteMonth.split('-').map(Number);
-                    qEnd = new Date(y, m, 0, 23, 59, 59, 999);
+                    qStart = dayStart(corteMonth + '-01');
+                    qEnd = dayEnd(addDaysStr(addMonthStr(corteMonth, 1) + '-01', -1));
                 } else {
-                    qStart = new Date(corteRangeStart + 'T00:00:00');
-                    qEnd = new Date(corteRangeEnd + 'T23:59:59.999');
+                    qStart = dayStart(corteRangeStart);
+                    qEnd = dayEnd(corteRangeEnd);
                 }
 
                 if (corteMode === 'DAY' && corteDate === getLocalDateStr()) { setLocalData(null); return; }
@@ -4255,10 +4283,10 @@ Firma: __________________
                     getDocs(query(collection(db, "deductions"), where("timestamp", ">=", qStart), where("timestamp", "<=", qEnd), orderBy("timestamp", "desc"))),
                 ]).then(([ticketsSnap, expSnap, dropsSnap, insSnap, deducsSnap]) => {
                     setLocalData({
-                        history: ticketsSnap.docs.map(d => ({ id: d.id, ...d.data(), timestamp: d.data().timestamp?.toDate() || new Date(), paidAt: d.data().paidAt?.toDate() || null })),
-                        expenses: expSnap.docs.map(d => ({ id: d.id, ...d.data(), timestamp: d.data().timestamp?.toDate() || new Date() })),
-                        cashDrops: dropsSnap.docs.map(d => ({ id: d.id, ...d.data(), timestamp: d.data().timestamp?.toDate() || new Date() })),
-                        cashIns: insSnap.docs.map(d => ({ id: d.id, ...d.data(), timestamp: d.data().timestamp?.toDate() || new Date() })),
+                        history: ticketsSnap.docs.map(d => ({ id: d.id, ...d.data(), timestamp: d.data().timestamp?.toDate() || appNow(), paidAt: d.data().paidAt?.toDate() || null })),
+                        expenses: expSnap.docs.map(d => ({ id: d.id, ...d.data(), timestamp: d.data().timestamp?.toDate() || appNow() })),
+                        cashDrops: dropsSnap.docs.map(d => ({ id: d.id, ...d.data(), timestamp: d.data().timestamp?.toDate() || appNow() })),
+                        cashIns: insSnap.docs.map(d => ({ id: d.id, ...d.data(), timestamp: d.data().timestamp?.toDate() || appNow() })),
                         deductions: deducsSnap.docs.map(d => { const data = d.data(); return { id: d.id, ...data, timestamp: data.timestamp?.toDate ? data.timestamp.toDate() : (data.timestamp || new Date()) }; }),
                     });
                     setIsFetching(false);
@@ -4271,8 +4299,8 @@ Firma: __________________
             const activeIns = localData ? localData.cashIns : cashIns;
             const activeDeductions = localData ? localData.deductions : deductions;
 
-            const rStart = new Date(corteRangeStart + 'T00:00:00');
-            const rEnd = new Date(corteRangeEnd + 'T23:59:59.999');
+            const rStart = dayStart(corteRangeStart);
+            const rEnd = dayEnd(corteRangeEnd);
 
             const isDateInMode = (d) => {
                 if (corteMode === 'DAY') return getLocalDateStr(d) === corteDate;
@@ -4337,11 +4365,11 @@ Firma: __________________
 
             let corteStartDateObj;
             if (corteMode === 'DAY') {
-                corteStartDateObj = new Date(corteDate + 'T00:00:00');
+                corteStartDateObj = dayStart(corteDate);
             } else if (corteMode === 'MONTH') {
-                corteStartDateObj = new Date(corteMonth + '-01T00:00:00');
+                corteStartDateObj = dayStart(corteMonth + '-01');
             } else {
-                corteStartDateObj = new Date(corteRangeStart + 'T00:00:00');
+                corteStartDateObj = dayStart(corteRangeStart);
             }
             const corteTotals = computeCorteTotals(corteTickets, corteExpenses, corteDrops, corteCashIns, corteStartDateObj, getOpeningCash, exRate);
 
@@ -4538,16 +4566,12 @@ Firma: __________________
                                         const days = [];
                                         const dayNames = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb'];
                                         const todayStr = getLocalDateStr();
-                                        const startOffset = new Date().getHours() >= 16 ? 0 : 1;
-                                        for (let i = startOffset; i <= 14; i++) {
-                                            const d = new Date();
-                                            d.setDate(d.getDate() - i);
-                                            days.push(getLocalDateStr(d));
-                                        }
+                                        const startOffset = juarezHour() >= 16 ? 0 : 1;
+                                        for (let i = startOffset; i <= 14; i++) days.push(addDaysStr(todayStr, -i));
                                         if (!historialData) return null;
                                         return days.map(dateStr => {
-                                            const dayStart = new Date(dateStr + 'T00:00:00');
-                                            const dayEnd = new Date(dateStr + 'T23:59:59.999');
+                                            const dStart = dayStart(dateStr);
+                                            const dEnd = dayEnd(dateStr);
                                             const isToday = dateStr === todayStr;
                                             const srcTickets = isToday ? history.concat(tickets.filter(t => t.status === 'PAID')) : historialData.tickets;
                                             const srcExpenses = isToday ? expenses : historialData.expenses;
@@ -4555,15 +4579,14 @@ Firma: __________________
                                             const srcCashIns = isToday ? cashIns : historialData.cashIns;
                                             const dayTickets = srcTickets.filter(t => {
                                                 const pd = t.paidAt || t.timestamp;
-                                                return pd >= dayStart && pd <= dayEnd;
+                                                return pd >= dStart && pd <= dEnd;
                                             });
-                                            const dayExpenses = srcExpenses.filter(e => { const d = new Date(e.timestamp); return d >= dayStart && d <= dayEnd; });
-                                            const dayDrops = srcDrops.filter(d => { const dt = new Date(d.timestamp); return dt >= dayStart && dt <= dayEnd; });
-                                            const dayCashIns = srcCashIns.filter(d => { const dt = new Date(d.timestamp); return dt >= dayStart && dt <= dayEnd; });
-                                            const dayArqueos = cashCounts.filter(c => { const dt = new Date(c.timestamp); return dt >= dayStart && dt <= dayEnd; }).sort((a, b) => a.timestamp - b.timestamp);
-                                            const totals = computeCorteTotals(dayTickets, dayExpenses, dayDrops, dayCashIns, dayStart, getOpeningCash, exRate);
-                                            const dateObj = new Date(dateStr + 'T12:00:00');
-                                            const dayLabel = `${dayNames[dateObj.getDay()]} ${dateStr}`;
+                                            const dayExpenses = srcExpenses.filter(e => { const d = new Date(e.timestamp); return d >= dStart && d <= dEnd; });
+                                            const dayDrops = srcDrops.filter(d => { const dt = new Date(d.timestamp); return dt >= dStart && dt <= dEnd; });
+                                            const dayCashIns = srcCashIns.filter(d => { const dt = new Date(d.timestamp); return dt >= dStart && dt <= dEnd; });
+                                            const dayArqueos = cashCounts.filter(c => { const dt = new Date(c.timestamp); return dt >= dStart && dt <= dEnd; }).sort((a, b) => a.timestamp - b.timestamp);
+                                            const totals = computeCorteTotals(dayTickets, dayExpenses, dayDrops, dayCashIns, dStart, getOpeningCash, exRate);
+                                                                                        const dayLabel = `${dayNames[weekdayOfStr(dateStr)]} ${dateStr}`;
                                             const firstArqueoObj = dayArqueos.length > 0 ? dayArqueos[0] : null;
                                             const lastArqueoObj = dayArqueos.length > 0 ? dayArqueos[dayArqueos.length - 1] : null;
                                             const firstArqueo = firstArqueoObj ? firstArqueoObj.timestamp.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '—';
@@ -4616,8 +4639,8 @@ Firma: __________________
                 return () => unsub();
             }, [startDate, endDate]);
 
-            const start = new Date(startDate + 'T00:00:00');
-            const end = new Date(endDate + 'T23:59:59.999');
+            const start = dayStart(startDate);
+            const end = dayEnd(endDate);
 
             // Single effect: fetch tickets, deductions, and attendance together so
             // payroll is never computed with partially-loaded data (fixes race condition).
@@ -4635,7 +4658,7 @@ Firma: __________________
                     getDocs(query(collection(db, "deductions"), where("timestamp", ">=", start), where("timestamp", "<=", end), orderBy("timestamp", "desc"))),
                     getDocs(query(collection(db, "attendance"), where("date", ">=", startDate), where("date", "<=", endDate))),
                 ]).then(([ticketsSnap, deducsSnap, attendanceSnap]) => {
-                    setLocalHistory(ticketsSnap.docs.map(d => ({ id: d.id, ...d.data(), timestamp: d.data().timestamp?.toDate() || new Date(), paidAt: d.data().paidAt?.toDate() || null })));
+                    setLocalHistory(ticketsSnap.docs.map(d => ({ id: d.id, ...d.data(), timestamp: d.data().timestamp?.toDate() || appNow(), paidAt: d.data().paidAt?.toDate() || null })));
                     setLocalDeductions(deducsSnap.docs.map(d => { const data = d.data(); return { id: d.id, ...data, timestamp: data.timestamp?.toDate ? data.timestamp.toDate() : (data.timestamp || new Date()) }; }));
                     setAttendanceData(attendanceSnap.docs.map(d => d.data()));
                     setIsFetchingNomina(false);
@@ -4802,7 +4825,7 @@ Firma: __________________
             const sentPending = sentRows.filter(r => nominaIsOpen(sentNomina, r.key));
             const sentUnclaimed = sentRows.filter(r => nominaIsUnclaimed(sentNomina, r.key));
             const sentAt = sentNomina?.sentAt?.toDate ? sentNomina.sentAt.toDate() : null;
-            const sentStale = isSent && sentAt && Date.now() - sentAt.getTime() > NOMINA_CAJA_MS && sentPending.length > 0;
+            const sentStale = isSent && sentAt && appNowMs() - sentAt.getTime() > NOMINA_CAJA_MS && sentPending.length > 0;
             const cashTotal = nominaRows.filter(r => r.net > 0).reduce((a, r) => a + r.net, 0);
             const period = formatNominaPeriod(startDate, endDate);
             const doSend = async () => {
@@ -5092,7 +5115,7 @@ Firma: __________________
                 if (a?.time && at) {
                     const [h, m] = a.time.split(':').map(Number);
                     const [y, mo, d] = date.split('-').map(Number);
-                    lag = Math.round((at - new Date(y, mo - 1, d, h, m)) / 60000);
+                    lag = Math.round((at - tzDate(y, mo, d, h, m)) / 60000);
                 }
                 const partner = pairs.find(p => p.includes(n));
                 return { n, state: recs[n] === true ? 'P' : recs[n] === false ? 'A' : null, time: a?.time || '', at, lag, partner: partner ? partner.filter(x => x !== n) : [], role: roleOf(n) };
@@ -5146,8 +5169,8 @@ Firma: __________________
 
         const AdminAsistencia = () => {
             const { db } = useContext(AppContext);
-            const [reportMonth, setReportMonth] = useState(new Date().toISOString().slice(0, 7));
-            const [reportYear, setReportYear] = useState(String(new Date().getFullYear()));
+            const [reportMonth, setReportMonth] = useState(getMonthStr());
+            const [reportYear, setReportYear] = useState(getLocalDateStr().slice(0, 4));
             const [aguinaldo, setAguinaldo] = useState(null); // { year, rows }
             const [loadingAguinaldo, setLoadingAguinaldo] = useState(false);
 
@@ -5757,21 +5780,18 @@ Firma: __________________
 
             let start, end;
             if (mercMode === 'DAY') {
-                start = new Date(mercDate + 'T00:00:00');
-                end = new Date(mercDate + 'T23:59:59.999');
+                start = dayStart(mercDate);
+                end = dayEnd(mercDate);
             } else if (mercMode === 'MONTH') {
-                start = new Date(mercMonth + '-01T00:00:00');
-                const [mY, mM] = mercMonth.split('-').map(Number);
-                end = new Date(mY, mM, 0, 23, 59, 59, 999);
+                start = dayStart(mercMonth + '-01');
+                end = dayEnd(addDaysStr(addMonthStr(mercMonth, 1) + '-01', -1));
             } else {
-                start = new Date(mercRangeStart + 'T00:00:00');
-                end = new Date(mercRangeEnd + 'T23:59:59.999');
+                start = dayStart(mercRangeStart);
+                end = dayEnd(mercRangeEnd);
             }
 
             useEffect(() => {
-                const sixtyDaysAgo = new Date();
-                sixtyDaysAgo.setDate(sixtyDaysAgo.getDate() - 60);
-                sixtyDaysAgo.setHours(0, 0, 0, 0);
+                const sixtyDaysAgo = dayStart(addDaysStr(getLocalDateStr(), -60));
 
                 if (start >= sixtyDaysAgo) { setLocalData(null); return; }
 
@@ -5782,9 +5802,9 @@ Firma: __________________
                     getDocs(query(collection(db, "admin_snacks"), where("timestamp", ">=", start), where("timestamp", "<=", end), orderBy("timestamp", "desc"))),
                 ]).then(([ticketsSnap, deducsSnap, snacksSnap]) => {
                     setLocalData({
-                        tickets: ticketsSnap.docs.map(d => ({ id: d.id, ...d.data(), timestamp: d.data().timestamp?.toDate() || new Date(), paidAt: d.data().paidAt?.toDate() || null })),
+                        tickets: ticketsSnap.docs.map(d => ({ id: d.id, ...d.data(), timestamp: d.data().timestamp?.toDate() || appNow(), paidAt: d.data().paidAt?.toDate() || null })),
                         deductions: deducsSnap.docs.map(d => { const data = d.data(); return { id: d.id, ...data, timestamp: data.timestamp?.toDate ? data.timestamp.toDate() : (data.timestamp || new Date()) }; }),
-                        adminSnacks: snacksSnap.docs.map(d => ({ id: d.id, ...d.data(), timestamp: d.data().timestamp?.toDate() || new Date() })),
+                        adminSnacks: snacksSnap.docs.map(d => ({ id: d.id, ...d.data(), timestamp: d.data().timestamp?.toDate() || appNow() })),
                     });
                     setIsFetching(false);
                 });
@@ -5941,15 +5961,14 @@ Firma: __________________
 
             let rangeStart, rangeEnd;
             if (corteMode === 'DAY') {
-                rangeStart = new Date(corteDate + 'T00:00:00');
-                rangeEnd = new Date(corteDate + 'T23:59:59.999');
+                rangeStart = dayStart(corteDate);
+                rangeEnd = dayEnd(corteDate);
             } else if (corteMode === 'MONTH') {
-                rangeStart = new Date(corteMonth + '-01T00:00:00');
-                const [apY, apM] = corteMonth.split('-').map(Number);
-                rangeEnd = new Date(apY, apM, 0, 23, 59, 59, 999);
+                rangeStart = dayStart(corteMonth + '-01');
+                rangeEnd = dayEnd(addDaysStr(addMonthStr(corteMonth, 1) + '-01', -1));
             } else {
-                rangeStart = new Date(corteRangeStart + 'T00:00:00');
-                rangeEnd = new Date(corteRangeEnd + 'T23:59:59.999');
+                rangeStart = dayStart(corteRangeStart);
+                rangeEnd = dayEnd(corteRangeEnd);
             }
 
             const inRange = (ts) => ts instanceof Date && ts >= rangeStart && ts <= rangeEnd;
@@ -5973,7 +5992,7 @@ Firma: __________________
                         ));
                         setDeletedTickets(snap.docs.map(d => ({
                             id: d.id, ...d.data(),
-                            timestamp: d.data().timestamp?.toDate() || new Date(),
+                            timestamp: d.data().timestamp?.toDate() || appNow(),
                             deletedAt: d.data().deletedAt?.toDate() || null
                         })));
                     } finally {
@@ -6252,7 +6271,7 @@ Firma: __________________
                         let pickups = [];
                         try {
                             const pickSnap = await getDocs(query(collection(db, "cash_pickups"), orderBy("timestamp", "desc"), limit(20)));
-                            pickups = pickSnap.docs.map(d => ({ id: d.id, ...d.data(), timestamp: d.data().timestamp?.toDate?.() || new Date() }));
+                            pickups = pickSnap.docs.map(d => ({ id: d.id, ...d.data(), timestamp: d.data().timestamp?.toDate?.() || appNow() }));
                         } catch (e) {
                             if (String(e.code || e.message).includes('permission')) throw new Error('rules');
                             throw e;
@@ -6285,7 +6304,7 @@ Firma: __________________
                             });
                             if (count) { nominaMxn += sum; nominaCount += count; nominaItems.push({ label: formatNominaPeriod(n.start, n.end), sum, count }); }
                         });
-                        const drops = dropsSnap.docs.map(d => ({ id: d.id, ...d.data(), timestamp: d.data().timestamp?.toDate?.() || new Date() })).sort((a, b) => b.timestamp - a.timestamp);
+                        const drops = dropsSnap.docs.map(d => ({ id: d.id, ...d.data(), timestamp: d.data().timestamp?.toDate?.() || appNow() })).sort((a, b) => b.timestamp - a.timestamp);
                         if (!cancelled) setData({ drops, pickups, nominaMxn: Math.round(nominaMxn * 100) / 100, nominaItems, nominaCount, pendMxn: Math.round(pendMxn * 100) / 100, pendCount, pendNewMxn, unclaimedBackMxn, pendKeys });
                     } catch (e) {
                         console.error('Caja fuerte:', e);
@@ -6468,7 +6487,7 @@ Firma: __________________
                             const sentAt = n.sentAt?.toDate ? n.sentAt.toDate() : null;
                             const unclaimed = rows.filter(r => nominaIsUnclaimed(n, r.key));
                             const pending = rows.length - paid.length - unclaimed.length;
-                            const stale = pending > 0 && sentAt && Date.now() - sentAt.getTime() > NOMINA_CAJA_MS;
+                            const stale = pending > 0 && sentAt && appNowMs() - sentAt.getTime() > NOMINA_CAJA_MS;
                             // Semanas anteriores a la app: registro estimado (reconstruido), no un pago registrado
                             const est = n.estimatedBackfill === true || n.status === 'RECONSTRUIDA';
                             const badge = est ? ['Estimado (reconstruido)', 'bg-gray-100 text-gray-600'] : pending === 0 ? [unclaimed.length ? `Cerrada · ${unclaimed.length} no reclamado` : 'Pagada', 'bg-green-100 text-green-700'] : stale ? [`${pending} sin entregar`, 'bg-amber-100 text-amber-800'] : [`${pending} por entregar`, 'bg-blue-100 text-blue-700'];
@@ -6596,8 +6615,7 @@ Firma: __________________
 
             useEffect(() => {
                 const checkTime = () => {
-                    const now = new Date();
-                    const hours = now.getHours();
+                    const hours = juarezHour();
                     const outsideHours = hours < 6 || hours >= 20;
                     setIsLocked(outsideHours && role !== 'ADMIN');
                 };
@@ -6647,7 +6665,10 @@ Firma: __________________
         };
 
         const root = createRoot(document.getElementById('root'));
-        root.render(<AppProvider><LavamexPOS /></AppProvider>);
+        // Se pide la hora del servidor antes de dibujar (máximo 1.5 s) y luego cada 30 min
+        Promise.race([syncServerClock(), new Promise(r => setTimeout(r, 1500))])
+            .finally(() => root.render(<AppProvider><LavamexPOS /></AppProvider>));
+        setInterval(syncServerClock, 30 * 60 * 1000);
     </script>
 </body>
 

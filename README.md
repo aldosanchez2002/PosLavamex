@@ -45,6 +45,10 @@ Users and passwords live in the Firestore collection `pos_credentials` and are m
 - The last active admin cannot be disabled or demoted from the app. If an admin is ever locked out, fix their document directly in the Firebase console.
 - Sessions expire at the end of the day; Caja and Admin also expire after 45 minutes without use.
 
+## Time (always Ciudad Juárez)
+
+Both pages run on Ciudad Juárez time no matter what time zone or clock a device has (El Paso is the same zone). Days, pay weeks, corte ranges, the 6 am–8 pm lock, the 9 am nómina banner, and every time shown on screen or in a PDF use `America/Ciudad_Juarez`. Saved timestamps always come from the server (`serverTimestamp()`), and "now" inside the POS (today's date, the pre-filled arrival time) is corrected against the server clock (the `Date` header of the page) when the page loads and every 30 minutes. Helpers live at the top of `index.html` (`getLocalDateStr`, `dayStart`/`dayEnd`, `addDaysStr`, `appNow`).
+
 ## Data (Firestore)
 
 | Collection | Contents |
